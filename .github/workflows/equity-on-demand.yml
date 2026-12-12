@@ -1,0 +1,38 @@
+name: A-share and index on-demand research
+on:
+  workflow_dispatch:
+    inputs:
+      query:
+        description: '分析 SH000001 15M 60M D / SH600519 / SZ000001'
+        required: false
+        type: string
+        default: ''
+  push:
+    paths:
+      - equity-query.json
+      - equity-analyze.mjs
+      - test-equity.mjs
+      - .github/workflows/equity-on-demand.yml
+permissions:
+  contents: read
+jobs:
+  analyze-equity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check equity-analyze.mjs
+      - run: node test-equity.mjs
+      - run: node equity-analyze.mjs
+        env:
+          EQUITY_QUERY_TEXT: ${{ inputs.query }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: equity-report
+          path: equity-reports/
+          retention-days: 14
+          if-no-files-found: warn
