@@ -1,0 +1,102 @@
+{
+  "version": "V4.9",
+  "referenceRun": 48977929076,
+  "referenceCommit": "f6581e35cf26689a5d6b3e0052a15ab37c2482f2",
+  "cohort": [
+    {
+      "symbol": "NI2702",
+      "sector": "metals"
+    },
+    {
+      "symbol": "SN2702",
+      "sector": "metals"
+    },
+    {
+      "symbol": "SP2705",
+      "sector": "forestry"
+    },
+    {
+      "symbol": "BR2702",
+      "sector": "chemicals"
+    },
+    {
+      "symbol": "M2705",
+      "sector": "agriculture"
+    },
+    {
+      "symbol": "Y2705",
+      "sector": "agriculture"
+    },
+    {
+      "symbol": "I2705",
+      "sector": "ferrous"
+    },
+    {
+      "symbol": "PP2705",
+      "sector": "chemicals"
+    },
+    {
+      "symbol": "CF2705",
+      "sector": "agriculture"
+    },
+    {
+      "symbol": "SR2705",
+      "sector": "agriculture"
+    },
+    {
+      "symbol": "JD2705",
+      "sector": "agriculture"
+    },
+    {
+      "symbol": "SA2705",
+      "sector": "chemicals"
+    }
+  ],
+  "pairs": [
+    [
+      5,
+      15,
+      60
+    ],
+    [
+      15,
+      60
+    ],
+    [
+      30,
+      120
+    ],
+    [
+      60,
+      240
+    ],
+    [
+      120,
+      240
+    ]
+  ],
+  "models": [
+    "STRUCTURE_BASE",
+    "SCORE80_GATE"
+  ],
+  "scenarios": [
+    "BASE_ASSUMPTION",
+    "STRESS_ASSUMPTION"
+  ],
+  "thresholds": {
+    "minValidContracts": 10,
+    "minActiveContracts": 8,
+    "minClosedTrades": 100,
+    "minTradesPerContract": 5,
+    "minContractsWithMinTrades": 6,
+    "minActiveSectors": 3,
+    "minPositiveAccountFraction": 0.6,
+    "minPositiveActiveFoldFraction": 0.6,
+    "minActiveFoldFraction": 0.5,
+    "minProfitFactor": 1.1,
+    "maxAccountDrawdownPct": 0.1,
+    "maxTradeConcentration": 0.35,
+    "maxBudgetBreaches": 0
+  },
+  "note": "Predeclared cohort not used in V4.8 replay; many products were used in earlier directional studies. Historical cross-product check, not an untouched temporal holdout. Thresholds are conservative research screens, not statistical proof or promotion authorization. No adjustment after seeing outcomes."
+}
