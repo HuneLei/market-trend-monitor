@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {decodeSina,sinaUrl,chooseEquitySources} from './equity-sina.mjs';
-import {compareOHLC,validateRows,sessionEnds} from './equity-analyze.mjs';
+export function runSinaTests({compareOHLC,validateRows,sessionEnds}){
 let n=0;const check=x=>{assert.ok(x);n++;};const throws=f=>{assert.throws(f);n++;};
 const u=new URL(sinaUrl('SH000001',60));check(u.protocol==='https:'&&u.hostname==='quotes.sina.cn'&&u.searchParams.get('symbol')==='sh000001'&&u.searchParams.get('scale')==='60');
 check(new URL(sinaUrl('SZ000001','D')).searchParams.get('scale')==='240');
@@ -35,3 +35,4 @@ check(choose([a,b,{...c,rows:valid.map((x,i)=>i===valid.length-1?{...x,close:10.
 check(choose([a,{...b,rows:valid.slice(-19)},c]).status==='BLOCKED');
 check(choose([a,b,{...c,status:'FAILED'}]).grade==='DUAL_SOURCE_CORROBORATED');
 console.log('EQUITY_V12_TESTS '+n+'/'+n+' passed');
+}
