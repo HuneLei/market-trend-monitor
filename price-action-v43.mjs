@@ -30,10 +30,10 @@ export class PatternMachine{
    if(p){
     const d=p.d;
     if(i-p.start>30||bias===-d||beyond(bar.close,p.anchor,d,buf)){
-     emit(tag(d,p.attempts===0?1:2),'INVALIDATED',d,p,{reason:i-p.start>30?'EXPIRED':bias===-d?'CONTEXT_REVERSED':'PRIOR_TREND_EXTREME_RETAKEN'});this.pull=null;
+     if(p.phase!=='FIRST_TRIGGERED')emit(tag(d,p.phase==='WAIT_SECOND'?2:1),'INVALIDATED',d,p,{reason:i-p.start>30?'EXPIRED':bias===-d?'CONTEXT_REVERSED':'PRIOR_TREND_EXTREME_RETAKEN'});this.pull=null;
     }else if(p.phase==='FIRST_TRIGGERED'){
      if(beyond(p.failLevel,bar.close,d,buf)){
-      p.phase='WAIT_SECOND';p.level=edge(bar,d);p.leg=i;p.extreme=opposite(bar,d);
+      emit(tag(d,1),'INVALIDATED',d,p,{reason:'FIRST_ATTEMPT_FAILED'});p.phase='WAIT_SECOND';p.level=edge(bar,d);p.leg=i;p.extreme=opposite(bar,d);
       emit(tag(d,2),'CANDIDATE',d,p,{reason:'FIRST_ATTEMPT_FAILED',invalidation:p.extreme});
      }
     }else{
