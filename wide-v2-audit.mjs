@@ -70,7 +70,7 @@ for(const period of periods){
     const {r,p}=cache.get(i),delta=rows[i+h].close-rows[i].close,y=delta>.5*r.atr14?1:delta<-.5*r.atr14?-1:0;
     for(const m of selected)record(metrics[m],p[m],y,p.PRIOR_BAR,p.V4_DIRECTION,rows,i,h,r.atr14);
    }
-   scores[name].horizons[h]=Object.fromEntries(models.map(m=>{const s=metrics[m];return [m,{...s,accuracy:safeRatio(s.hits,s.total),coverage:safeRatio(s.active,s.total),conditionalAccuracy:safeRatio(s.conditionalHits,s.conditionalN),barrierSuccess:safeRatio(s.barrierWin,s.barrierN)}];}));
+   scores[name].horizons[h]=Object.fromEntries(selected.map(m=>{const s=metrics[m];return [m,{...s,accuracy:safeRatio(s.hits,s.total),coverage:safeRatio(s.active,s.total),conditionalAccuracy:safeRatio(s.conditionalHits,s.conditionalN),barrierSuccess:safeRatio(s.barrierWin,s.barrierN)}];}));
   }
  }
  result.periods.push({period,status:'OK',count:rows.length,start:rows[0].time,end:rows.at(-1).time,aggregation:{matched:d.aggregation?.matched,comparable:d.aggregation?.comparable,latest:d.aggregation?.latest},scores});
