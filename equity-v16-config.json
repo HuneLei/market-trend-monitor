@@ -1,0 +1,100 @@
+{
+  "version": "equity-1.6-audit",
+  "engine": "equity-1.5-research",
+  "freeze": "7a503f644abfe7abac87164460dc1a4e060790a4",
+  "periods": [
+    5,
+    15,
+    30,
+    60,
+    "D"
+  ],
+  "providers": [
+    "TENCENT",
+    "EASTMONEY",
+    "SINA"
+  ],
+  "cohort": [
+    {
+      "symbol": "SH601179",
+      "group": "SH_MAIN"
+    },
+    {
+      "symbol": "SH600519",
+      "group": "SH_MAIN"
+    },
+    {
+      "symbol": "SH600036",
+      "group": "SH_MAIN"
+    },
+    {
+      "symbol": "SH600900",
+      "group": "SH_MAIN"
+    },
+    {
+      "symbol": "SZ000001",
+      "group": "SZ_MAIN"
+    },
+    {
+      "symbol": "SZ002555",
+      "group": "SZ_MAIN"
+    },
+    {
+      "symbol": "SZ000858",
+      "group": "SZ_MAIN"
+    },
+    {
+      "symbol": "SZ002415",
+      "group": "SZ_MAIN"
+    },
+    {
+      "symbol": "SZ300007",
+      "group": "CHINEXT"
+    },
+    {
+      "symbol": "SZ300750",
+      "group": "CHINEXT"
+    },
+    {
+      "symbol": "SZ300059",
+      "group": "CHINEXT"
+    },
+    {
+      "symbol": "SZ300124",
+      "group": "CHINEXT"
+    },
+    {
+      "symbol": "SH688981",
+      "group": "STAR"
+    },
+    {
+      "symbol": "SH688111",
+      "group": "STAR"
+    },
+    {
+      "symbol": "SH688012",
+      "group": "STAR"
+    },
+    {
+      "symbol": "SH688041",
+      "group": "STAR"
+    },
+    {
+      "symbol": "SH000001",
+      "group": "INDEX"
+    },
+    {
+      "symbol": "SZ399001",
+      "group": "INDEX"
+    },
+    {
+      "symbol": "SH000300",
+      "group": "INDEX"
+    },
+    {
+      "symbol": "SZ399006",
+      "group": "INDEX"
+    }
+  ],
+  "note": "Fixed cohort for a one-off cross-sectional audit; not a random sample or a long-run uptime estimate. Existing public-source usage restrictions remain applicable. No raw bars or charts retained; no circumvention, no new schedules, no retries beyond existing transport limits. Actual data permission remains unconfirmed."
+}
