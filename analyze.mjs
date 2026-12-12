@@ -352,6 +352,7 @@ function analyze(rows) {
     direction, structureBias:bias, structureConfidence:confidence, swingVotes:{highs:hv,lows:lv}, phase, patterns,
     patternStatus:'heuristic candidates; pullback attempts are approximate, not textbook confirmation',
 
+    priorRange:{low:Math.min(...rows.slice(-21,-1).map(r=>r.low)),high:Math.max(...rows.slice(-21,-1).map(r=>r.high))},
     zones:buildZones(highs,lows,atr14),
     localRisk:{low:Math.min(...rows.slice(-3).map(r=>r.low)),high:Math.max(...rows.slice(-3).map(r=>r.high))},
     supportCandidates: supports,
@@ -465,13 +466,69 @@ function simulateBar(bar,d,stop,target){
   if(d===1?bar.high>=target:bar.low<=target)return {price:target,reason:'TARGET'};
   return null;
 }
+// V2.5 fixed research strategies; do not promote them to live eligibility.
+function strategyOpportunity(results,model){
+ if(!['PULLBACK_RESEARCH','BREAKOUT_RESEARCH','RANGE_RESEARCH'].includes(model))return assessOpportunity(results,model);
+ const valid=results.filter(r=>r.status==='PROVISIONAL').sort((a,b)=>b.period-a.period);
+ const base=assessOpportunity(results,'ZONES_RESEARCH'), main=valid[0],trigger=valid.at(-1);
+ if(!main||!trigger||valid.length!==results.length)return {...base,model};
+ if(model!=='RANGE_RESEARCH'){
+  const d=main.direction;
+  const pattern=model==='BREAKOUT_RESEARCH'?(d===1?trigger.newBreakUp:d===-1?trigger.newBreakDown:false):d===1?trigger.patterns.some(x=>['H1_CANDIDATE','H2_CANDIDATE','BULL_RETEST_CANDIDATE'].includes(x)):d===-1?trigger.patterns.some(x=>['L1_CANDIDATE','L2_CANDIDATE','BEAR_RETEST_CANDIDATE'].includes(x)):false;
+  const blockers=[...base.blockers];
+  if(!pattern)blockers.push('STRATEGY_PATTERN_MISSING');
+  return {...base,model,blockers,status:blockers.length?'BLOCKED':'RULE_CANDIDATE'};
+ }
+ const b=trigger.lastOHLC, box=main.priorRange, width=box?box.high-box.low:0;
+ const flat=main.structureBias===0&&Math.abs(main.emaSlopeATR)<=.3&&Math.abs(main.distanceFromEMA_ATR)<=1.5;
+ const position=width>0?(b.close-box.low)/width:null;
+ const bullish=b.close>b.open&&b.low<=box?.low+width*.2&&position>=0&&position<=.35;
+ const bearish=b.close<b.open&&b.high>=box?.high-width*.2&&position<=1&&position>=.65;
+ const d=bullish?1:bearish?-1:0;
+ const range=b.high-b.low;
+ const candle=d!==0&&range>0&&d*(b.close-b.open)/range>=.6&&(d===1?(b.close-b.low)/range:(b.high-b.close)/range)>=.75;
+ const pivot=d===1?Math.min(b.low,box.low):d===-1?Math.max(b.high,box.high):null;
+ const stop=pivot===null?null:round(pivot-d*trigger.atr14*.1);
+ const risk=stop===null?null:round(d*(b.close-stop));
+ const obstacle=d===1?box.high:d===-1?box.low:null;
+ const room=risk>0?round(d*(obstacle-b.close)/risk):null;
+ const scoreBreakdown={rangeContext:flat?25:0,rangeWidth:width>=main.atr14*3?20:0,edgeRejection:d?20:0,candle:candle?15:0,room:room!==null&&room>=2?10:0,triggerDirection:trigger.direction===d&&d!==0?10:0};
+ const score=Object.values(scoreBreakdown).reduce((a,b)=>a+b,0), blockers=[];
+ if(!base.dataVerified)blockers.push('DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
+ if(valid.length<2)blockers.push('MULTI_PERIOD_REQUIRED');
+ if(!base.timeAligned)blockers.push('PERIOD_TIMESTAMPS_MISMATCH');
+ if(!flat||width<main.atr14*3)blockers.push('RANGE_CONTEXT_MISSING');
+ if(!d||!candle||trigger.direction!==d)blockers.push('NO_QUALIFIED_DIRECTIONAL_SIGNAL');
+ if(base.highExtension)blockers.push('HIGH_EMA_EXTENSION_CHASE_RISK');
+ if(!(risk>0))blockers.push('NO_STRUCTURE_STOP');
+ if(room===null||room<2)blockers.push('ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN');
+ if(score<80)blockers.push('QUALITY_BELOW_80');
+ return {...base,model,score,scoreBreakdown,grade:score>=90?'A+':score>=80?'A':score>=70?'B':score>=60?'C':'D',direction:d===1?'LONG':d===-1?'SHORT':'NEUTRAL',alignment:'RANGE_CONTEXT',status:blockers.length?'BLOCKED':'RULE_CANDIDATE',blockers,plan:risk>0?{status:'ILLUSTRATIVE_ONLY',entryReference:b.close,stopReference:stop,structurePivot:pivot,stopBasis:'RANGE_EDGE',riskPoints:risk,nearestKnownObstacle:obstacle,roomToObstacleR:room,targets:[1,2,3].map(r=>({r,price:round(b.close+d*r*risk)}))}:null};
+}
+function selfTestStrategies(){
+ const base={status:'PROVISIONAL',direction:-1,structureBias:-1,structureConfidence:75,structure:{confirmedHigh:110,confirmedLow:90},lastOHLC:{ts:1000000,open:103,high:104,low:99,close:100},atr14:2,emaSlopeATR:-1,distanceFromEMA_ATR:-3,patterns:['L2_CANDIDATE'],newBreakDown:false,supportCandidates:[99],resistanceCandidates:[110],zones:[],priorRange:{low:90,high:110}};
+ const rows=[{...base,period:60},{...base,period:15}];
+ const p=strategyOpportunity(rows,'PULLBACK_RESEARCH'),b=strategyOpportunity(rows,'BREAKOUT_RESEARCH'),r=strategyOpportunity(rows,'RANGE_RESEARCH');
+ const tests={pullbackMatches:!p.blockers.includes('STRATEGY_PATTERN_MISSING'),breakoutRejects:b.blockers.includes('STRATEGY_PATTERN_MISSING'),rangeRejectsTrend:r.blockers.includes('RANGE_CONTEXT_MISSING'),allUnverified:[p,b,r].every(x=>x.blockers.includes('DATA_AND_CANDLE_CLOSURE_UNVERIFIED'))};
+ if(Object.values(tests).some(v=>!v))throw Error('Strategy tests failed '+JSON.stringify(tests));return tests;
+}
+function researchMarkers(r,trades){
+ const labels=[];
+ for(const t of trades??[]){
+  for(const [kind,time,price] of [['ENTRY',t.entryTime,t.entry],['EXIT',t.exitTime,t.exit]]){
+   const i=r.chart.findIndex(b=>b.time===time);if(i>=0)labels.push({kind,i,price,direction:t.direction});
+  }
+ }
+ return labels;
+}
+
 function backtest(history,options={}){
   const periods=Object.keys(history).map(Number).sort((a,b)=>b-a);
   if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
   const p=periods.at(-1), rows=history[p], gap=p*60000;
   const model=options.model??'BASELINE';
   const nearMisses=[];
-  const maxHold=20, trades=[], rejects={}, scoreHistogram={}, gatePassCounts={}, exclusiveRejects={}; let maxScore=null, eligibleBeforeScore=0; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
+  const maxHold=options.mode==='SCALP_RESEARCH'?6:options.mode==='SWING_RESEARCH'?40:20, trades=[], rejects={}, scoreHistogram={}, gatePassCounts={}, exclusiveRejects={}; let maxScore=null, eligibleBeforeScore=0; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
   const costR=options.costR??0.1; // sensitivity assumption, not broker fee estimate
   if(!Number.isFinite(costR)||costR<0||costR>1)throw Error('Invalid backtest costR');
   const reject=x=>rejects[x]=(rejects[x]??0)+1;
@@ -486,7 +543,7 @@ function backtest(history,options={}){
     });
     if(snapshots.some(x=>!x)){i++;continue;}
     evaluated++;
-    const opp=assessOpportunity(snapshots,model);
+    const opp=strategyOpportunity(snapshots,model);
     const score=opp.score;
     if(Number.isFinite(score)){const bucket=Math.floor(score/10)*10;scoreHistogram[bucket]=(scoreHistogram[bucket]??0)+1;maxScore=maxScore===null?score:Math.max(maxScore,score);}
     const gates=opp.blockers.filter(x=>x!=='DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
@@ -515,7 +572,7 @@ function backtest(history,options={}){
   }
   const wins=trades.filter(t=>t.netR>0).length, losses=trades.filter(t=>t.netR<0).length;
   const grossWin=trades.reduce((s,t)=>s+Math.max(0,t.netR),0),grossLoss=trades.reduce((s,t)=>s+Math.max(0,-t.netR),0);
-  return {status:'RESEARCH_ONLY',model,nearMisses,periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only end-label hypothesis; live closure assumptions and verification gate unchanged; other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
+  return {status:'RESEARCH_ONLY',model,mode:options.mode??'STANDARD',nearMisses,periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only end-label hypothesis; live closure assumptions and verification gate unchanged; other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
 }
 function selfTestReplay(){
   const b={open:100,high:120,low:90,close:110};
@@ -570,7 +627,7 @@ function holdoutReplay(history,options={}){
  const summary=r=>{const {trades,nearMisses,...rest}=r;return rest;};
  return {status:'RESEARCH_ONLY_FIXED_RULES',cutoff:new Date(cutoff).toISOString(),development:summary(backtest(train,options)),holdout:summary(backtest(history,{...options,startTs:cutoff})),note:'70/30 chronological split by trigger candles; development trades do not cross cutoff, holdout uses past warmup only. Same rules, no fitting; not independent validation of previously tuned rules.'};
 }
-function chartSvg(r){
+function chartSvg(r,trades=[]){
  const bars=r.chart;
  if(!Array.isArray(bars)||!bars.length)return null;
  const W=1200,H=620,left=70,right=100,top=55,bottom=65,plotW=W-left-right,plotH=H-top-bottom;
@@ -583,6 +640,7 @@ function chartSvg(r){
  const zones=(r.zones??[]).filter(z=>z.high>=min&&z.low<=max);
  for(const z of zones){const yt=y(Math.min(max,z.high)),yb=y(Math.max(min,z.low));a.push('<rect x="'+left+'" y="'+yt+'" width="'+plotW+'" height="'+Math.max(2,yb-yt)+'" fill="#7894aa" opacity=".12"/>');}
  bars.forEach((b,i)=>{const c=b.close>=b.open?'#24b99a':'#f36c70',w=Math.max(2,plotW/bars.length*.62);a.push('<path d="M'+x(i)+' '+y(b.high)+' V'+y(b.low)+'" stroke="'+c+'" stroke-width="1.4"/>','<rect x="'+(x(i)-w/2)+'" y="'+Math.min(y(b.open),y(b.close))+'" width="'+w+'" height="'+Math.max(1,Math.abs(y(b.open)-y(b.close)))+'" fill="'+c+'"/>');if(i===0||i===bars.length-1||i%20===0)a.push('<text x="'+x(i)+'" y="'+(H-35)+'" text-anchor="'+(i===0?'start':i===bars.length-1?'end':'middle')+'" font-size="11">'+esc(b.time.slice(5,16))+'</text>');});
+ for(const m of researchMarkers(r,trades)){if(m.price<min||m.price>max)continue;const c=m.kind==='ENTRY'?'#79c9ff':'#ffcf7e';a.push('<circle cx="'+x(m.i)+'" cy="'+y(m.price)+'" r="5" fill="'+c+'" stroke="#101722"/>','<text x="'+x(m.i)+'" y="'+(y(m.price)-9)+'" fill="'+c+'" font-size="10" text-anchor="middle">'+m.kind+'</text>');}
  const emaPoints=bars.map((b,i)=>Number.isFinite(b.ema20)?x(i)+','+y(b.ema20):null).filter(Boolean);
  a.push('<polyline points="'+emaPoints.join(' ')+'" fill="none" stroke="#f3b74b" stroke-width="2"/>','<text x="70" y="'+(H-12)+'" font-size="12" fill="#f3b74b">EMA20</text>','</g></svg>');
  return a.join('\n');
@@ -626,16 +684,21 @@ const zoneTests=selfTestZones();
 const experimentalOpportunity=assessOpportunity(results,'ZONES_RESEARCH');
 const experimentalReplay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR,model:'ZONES_RESEARCH'});
 const chartTests=selfTestChart();
+const strategyTests=selfTestStrategies();
+const strategyModels=['PULLBACK_RESEARCH','BREAKOUT_RESEARCH','RANGE_RESEARCH'];
+const complete=Object.keys(history).length===query.periods.length;
+const strategyMode=['SCALP_RESEARCH','SWING_RESEARCH'].includes(query.mode)?query.mode:'STANDARD';
+const strategies=Object.fromEntries(strategyModels.map(model=>[model,{opportunity:strategyOpportunity(results,model),replay:query.backtest===false?{status:'DISABLED'}:!complete?{status:'INCOMPLETE_DATA'}:backtest(history,{model,mode:strategyMode,costR:query.costR}),holdout:query.holdout===true&&complete?holdoutReplay(history,{model,mode:strategyMode,costR:query.costR}):{status:'DISABLED'}}]));
 const holdout=query.holdout===true?{baseline:holdoutReplay(history,{costR:query.costR}),zones:holdoutReplay(history,{costR:query.costR,model:'ZONES_RESEARCH'})}:{status:'DISABLED'};
 fs.mkdirSync('reports',{recursive:true});
-for(const r of results){const svg=chartSvg(r);if(svg)fs.writeFileSync('reports/'+symbol+'-'+r.period+'M.svg',svg);}
+for(const r of results){const svg=chartSvg(r,r.period===Math.min(...query.periods)?experimentalReplay.trades:[]);if(svg)fs.writeFileSync('reports/'+symbol+'-'+r.period+'M.svg',svg);}
 const newsTests=selfTestNews();
 const fundamentals=await fundamentalEvidence(symbol,query.fundamentals===true);
 const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-const finalReport={version:'2.4',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+const finalReport={version:'2.5',strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
 fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
 console.log(JSON.stringify(finalReport,null,2));
 console.log('MARKET_REPORT_END');
