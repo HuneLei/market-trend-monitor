@@ -1,4 +1,4 @@
-name: V3.0 On-demand Price Action
+name: V3.2 On-demand Price Action
 on:
   workflow_dispatch:
     inputs:
@@ -11,20 +11,28 @@ on:
     paths:
       - query.json
       - analyze.mjs
+      - tq_collect.py
       - .github/workflows/on-demand.yml
 permissions:
   contents: read
 jobs:
   analyze:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python -m py_compile tq_collect.py
       - run: node analyze.mjs
         env:
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
           MARKET_QUERY_TEXT: ${{ inputs.query }}
       - uses: actions/upload-artifact@v4
         if: always()
