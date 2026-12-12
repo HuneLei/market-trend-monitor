@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {analyze} from './analyze.mjs';
+import {requestEquityJson} from './equity-transport.mjs';
 import {marketState,patternResearch} from './price-action-v4.mjs';
 
 export function parseEquityQuery(input){
@@ -87,29 +88,24 @@ export function chooseSources(sources){
  if(!comparison.latestMatch||comparison.overlap<20||comparison.matchRate<.95)return {status:'BLOCKED',reason:'SOURCE_CONFLICT_OR_INSUFFICIENT_OVERLAP',comparison};
  return {status:'PROVISIONAL',grade:'DUAL_SOURCE_CORROBORATED',comparison,selected:first};
 }
-async function getJson(url){
- const res=await fetch(url,{signal:AbortSignal.timeout(12000),headers:{'User-Agent':'Mozilla/5.0','Accept':'application/json, text/plain, */*'}});
- if(!res.ok)throw Error('HTTP_'+res.status);
- const t=await res.text();
- if(t.length>2000000)throw Error('RESPONSE_TOO_LARGE');
- return JSON.parse(t);
-}
 async function tencent(symbol,p){
  const s=symbol.toLowerCase(),param=p==='D'?s+',day,,,320,':s+',m'+p+',,320';
  const route=p==='D'?'/appstock/app/fqkline/get':'/appstock/app/kline/mkline';
- let err;
- for(const host of ['https://ifzq.gtimg.cn','https://web.ifzq.gtimg.cn']){
-  try{return decodeTencent(await getJson(host+route+'?param='+encodeURIComponent(param)),symbol,p);}catch(e){err=e;}
- }
- throw err;
+ const urls=['https://ifzq.gtimg.cn','https://web.ifzq.gtimg.cn'].map(host=>host+route+'?param='+encodeURIComponent(param));
+ const r=await requestEquityJson(urls);
+ try{return {raw:decodeTencent(r.json,symbol,p),transport:r.transport};}
+ catch(e){throw Object.assign(e,{transport:r.transport,stage:'DECODE'});}
 }
 async function eastmoney(symbol,p){
  const params=new URLSearchParams({secid:(symbol.startsWith('SH')?'1.':'0.')+symbol.slice(2),klt:String(p==='D'?101:p),fqt:'0',lmt:'320',end:'20500101',fields1:'f1,f2,f3,f4,f5,f6',fields2:'f51,f52,f53,f54,f55'});
- return decodeEastmoney(await getJson('https://push2his.eastmoney.com/api/qt/stock/kline/get?'+params),symbol);
+ const r=await requestEquityJson(['https://push2his.eastmoney.com/api/qt/stock/kline/get?'+params]);
+ try{return {raw:decodeEastmoney(r.json,symbol),transport:r.transport};}
+ catch(e){throw Object.assign(e,{transport:r.transport,stage:'DECODE'});}
 }
 async function collect(provider,fn,symbol,p,now){
- try{return {provider,status:'OK',...validateRows(await fn(symbol,p),p,now)};}
- catch(e){return {provider,status:'FAILED',error:/^[A-Z0-9_]+$/.test(e.message)?e.message:e.name};}
+ let transport;
+ try{const r=await fn(symbol,p);transport=r.transport;return {provider,status:'OK',transport,...validateRows(r.raw,p,now)};}
+ catch(e){return {provider,status:'FAILED',stage:e.stage??(transport?'VALIDATE':'TRANSPORT'),error:/^[A-Z0-9_]+$/.test(e.message)?e.message:e.name,transport:e.transport??transport??null};}
 }
 export async function runEquity(input){
  const q=parseEquityQuery(input),now=Date.now(),results=[];
@@ -133,9 +129,10 @@ export async function runEquity(input){
    for(const k of Object.keys(r))if(!['period','status','reason','diagnostics','source','grade','comparison'].includes(k))delete r[k];
   }
  }
- return {version:'equity-1.0-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},formalSignalsEnabled:false,limitations:['Unadjusted prices only; corporate actions not independently verified.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
+ return {version:'equity-1.1-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},formalSignalsEnabled:false,limitations:['Unadjusted prices only; corporate actions not independently verified.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ await import('./test-equity-transport.mjs');
  const input=process.env.EQUITY_QUERY_TEXT?.trim()||process.argv.slice(2).join(' ')||JSON.parse(fs.readFileSync('equity-query.json','utf8'));
  const r=await runEquity(input);
  fs.mkdirSync('equity-reports',{recursive:true});fs.writeFileSync('equity-reports/report.json',JSON.stringify(r,null,2));
