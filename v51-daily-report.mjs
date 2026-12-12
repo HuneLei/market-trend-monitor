@@ -13,7 +13,7 @@ function replaySummary(r){
  return out;
 }
 const stateText={RANGE:'震荡',STRONG_BULL:'强多头',STRONG_BEAR:'强空头',BULL_CHANNEL:'多头通道',BEAR_CHANNEL:'空头通道',BULL_PULLBACK:'多头回调',BEAR_PULLBACK:'空头反弹',TRANSITION:'过渡'};
-export async function buildDaily(input,extra={},load=()=>import('./v51-report.mjs'),env=process.env){
+export async function buildDaily(input,extra={},load=async()=>{const w=await import('./price-action-v51-wide.mjs'),m=await import('./v51-report.mjs');return {compareHybrid:input=>{const r=w.compareHybrid(input);return {...r,reportZh:m.reportZh(r),chartPolicy:{status:'DISABLED_PUBLIC_EXPORT',publicExport:false}};}};},env=process.env){
  const selected=dailyMode(input.query,env);
  const {symbol,query,results,reliability}=input;
  if(!/^[A-Z]{1,3}\d{4}$/.test(symbol)||!Array.isArray(query.periods)||!query.periods.length||!query.periods.every(p=>[5,15,30,60].includes(p))||results.length!==query.periods.length||!query.periods.every(p=>results.filter(r=>r.period===p).length===1&&reliability.filter(r=>r.period===p).length===1))throw Error('DAILY_IDENTITY_GATE');
