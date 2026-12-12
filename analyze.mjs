@@ -43,18 +43,19 @@ function validate(rows) {
 
 function normalize(data) {
   if (!Array.isArray(data)) throw Error('Unexpected data schema');
-  const seen=new Map(); let duplicates=0,invalid=0;
+  const seen=new Map(); let duplicates=0,invalid=0; const invalidExamples=[];
   for(const r of data){
     const v=Array.isArray(r)?r:[r.d??r.datetime??r.date,r.o??r.open,r.h??r.high,r.l??r.low,r.c??r.close];
     const time=String(v[0]??'');
     const ts=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)?Date.parse(time.replace(' ','T')+'+08:00'):NaN;
     const [open,high,low,close]=v.slice(1,5).map(Number);
-    if(!Number.isFinite(ts)||ts>NOW||![open,high,low,close].every(x=>Number.isFinite(x)&&x>0)||high<Math.max(open,close,low)||low>Math.min(open,close)){invalid++;continue;}
+    const reason=!Number.isFinite(ts)?'INVALID_TIMESTAMP':ts>NOW?'FUTURE_TIMESTAMP':![open,high,low,close].every(x=>Number.isFinite(x)&&x>0)?'INVALID_PRICE':high<Math.max(open,close,low)||low>Math.min(open,close)?'OHLC_INCONSISTENT':null;
+    if(reason){invalid++;if(invalidExamples.length<3)invalidExamples.push({time,reason,open,high,low,close});continue;}
     const bar={time,ts,open,high,low,close};
     if(seen.has(ts)){if(JSON.stringify(seen.get(ts))!==JSON.stringify(bar))throw Error('Conflicting duplicate candle '+time);duplicates++;}
     seen.set(ts,bar);
   }
-  if(invalid)throw Error('Invalid candles: '+invalid);
+  if(invalid)throw Error('Invalid candles: '+invalid+' '+JSON.stringify(invalidExamples));
   return {rows:[...seen.values()].sort((a,b)=>a.ts-b.ts),duplicates,invalid};
 }
 
@@ -459,6 +460,50 @@ function selfTestOpportunity(){
 }
 
 // V1.0 research replay. Never changes the live eligibility gate.
+// V2.6 contract specs reference only; historical fees are not assumed known.
+const CONTRACT_SPECS={
+ SH:{tick:1,multiplier:30,source:'https://policy.mofcom.gov.cn/claw/clawContent.shtml?id=101337'},
+ RU:{tick:5,multiplier:10,source:'https://www.eastmoneyfutures.com/pages/service/jygz.html'},
+ FU:{tick:1,multiplier:10,source:'https://www.shfe.com.cn/products/futures/energyandchemical/fu_f/standard_fu/202312/t20231205_327331.html'},
+ MA:{tick:1,multiplier:10,source:'https://qh168.com.cn/article?cat_code=ContractParameters&one=y'},
+ FG:{tick:1,multiplier:20,source:'https://www.czce.com.cn/cn/content_file/flfg/zcjywgz/pzxz/2026/11/dc5ca295ad8e44d9b28c44a055675142.pdf'},
+ AU:{tick:.02,multiplier:1000,source:'https://www.shfe.com.cn/products/futures/metal/ferrousandpreciousmetal/'}
+};
+function executionSettings(symbol,q){
+ const spec=CONTRACT_SPECS[symbol.replace(/\d+$/,'')]??null;
+ const slip=q.slippageTicks??1,fees=q.fees??null;
+ if(!Number.isInteger(slip)||slip<0||slip>20)throw Error('Invalid slippageTicks');
+ if(fees!==null&&(!spec||typeof fees!=='object'||!['openFixed','closeFixed','openRate','closeRate'].every(k=>Number.isFinite(fees[k]??0)&&(fees[k]??0)>=0&&(fees[k]??0)<= (k.endsWith('Rate')?0.01:10000))))throw Error('Invalid fee scenario');
+ return {spec,slippageTicks:slip,fees,feeMode:fees?'USER_ASSUMPTION':'HYPOTHETICAL_FIXED_R',note:'Not historical exchange or broker fees. Close-today distinction not modeled; slippage is a scenario, not a guaranteed fill.'};
+}
+function snapTick(price,tick,side){
+ if(!tick)return price;
+ return round((side>0?Math.ceil(price/tick-1e-8):Math.floor(price/tick+1e-8))*tick);
+}
+function executionEntry(open,stopRaw,d,execution){
+ const tick=execution?.spec?.tick;
+ const slip=tick*(execution?.slippageTicks??0)||0;
+ return {entry:snapTick(open+d*slip,tick,d),stop:snapTick(stopRaw,tick,-d)};
+}
+function executionExit(exit,d,execution){
+ const tick=execution?.spec?.tick;
+ const limit=exit.reason.startsWith('TARGET');
+ return snapTick(exit.price-(limit?0:d*(tick*(execution?.slippageTicks??0)||0)),tick,-d);
+}
+function feeForTrade(entry,exit,risk,execution,costR){
+ const m=execution?.spec?.multiplier;
+ if(!m)return {feeR:costR,feeCNY:null,netCNY:null};
+ const f=execution.fees;
+ const feeCNY=f?(f.openFixed??0)+(f.closeFixed??0)+m*(entry*(f.openRate??0)+exit*(f.closeRate??0)):costR*risk*m;
+ return {feeR:feeCNY/(risk*m),feeCNY:round(feeCNY)};
+}
+function selfTestExecution(){
+ const e={spec:{tick:1,multiplier:30},slippageTicks:1,fees:{openFixed:2,closeFixed:3}};
+ const long=executionEntry(100,95.4,1,e),short=executionEntry(100,104.1,-1,e);
+ const tests={longAdverse:long.entry===101&&long.stop===95,shortAdverse:short.entry===99&&short.stop===105,decimalTick:snapTick(100.031,.02,1)===100.04,stopSlippage:executionExit({price:95,reason:'STOP'},1,e)===94,targetNoAdverse:executionExit({price:113,reason:'TARGET'},1,e)===113,fees:feeForTrade(101,113,6,e,.1).feeCNY===5,defaultScenario:feeForTrade(101,113,6,{...e,fees:null},.1).feeCNY===18};
+ if(Object.values(tests).some(v=>!v))throw Error('Execution tests failed '+JSON.stringify(tests));return tests;
+}
+
 function simulateBar(bar,d,stop,target){
   if(d*(bar.open-stop)<=0)return {price:bar.open,reason:'STOP_GAP'};
   if(d*(bar.open-target)>=0)return {price:target,reason:'TARGET_GAP_CONSERVATIVE'};
@@ -527,6 +572,7 @@ function backtest(history,options={}){
   if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
   const p=periods.at(-1), rows=history[p], gap=p*60000;
   const model=options.model??'BASELINE';
+  const execution=options.execution??null;
   const nearMisses=[];
   const maxHold=options.mode==='SCALP_RESEARCH'?6:options.mode==='SWING_RESEARCH'?40:20, trades=[], rejects={}, scoreHistogram={}, gatePassCounts={}, exclusiveRejects={}; let maxScore=null, eligibleBeforeScore=0; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
   const costR=options.costR??0.1; // sensitivity assumption, not broker fee estimate
@@ -556,23 +602,27 @@ function backtest(history,options={}){
     // under either start- or end-label interpretation.
     let j=i+1;while(j<rows.length&&rows[j].ts-gap<decision)j++;
     if(j>=rows.length){pending++;break;}
-    const d=opp.direction==='LONG'?1:-1, entry=rows[j].open,stop=opp.plan.stopReference,risk=d*(entry-stop);
+    const d=opp.direction==='LONG'?1:-1;
+    const {entry,stop}=executionEntry(rows[j].open,opp.plan.stopReference,d,execution),risk=d*(entry-stop);
     if(!(risk>0)){reject('ENTRY_GAPPED_PAST_STOP');i=j+1;continue;}
-    const target=entry+d*2*risk;
+    const target=snapTick(entry+d*2*risk,execution?.spec?.tick,d);
     const obstacle=opp.plan.nearestKnownObstacle;
     if(obstacle===null||d*(obstacle-entry)<2*risk){reject('ENTRY_ROOM_BELOW_2R');i=j+1;continue;}
     let exit=null,k=j;
     for(;k<rows.length&&k<j+maxHold;k++){exit=simulateBar(rows[k],d,stop,target);if(exit)break;}
     if(!exit&&k===rows.length){pending++;break;}
     if(!exit){k--;exit={price:rows[k].close,reason:'TIME_EXIT'};}
-    const grossR=d*(exit.price-entry)/risk,netR=grossR-costR;
+    const fill=executionExit(exit,d,execution);
+    const {feeR,feeCNY}=feeForTrade(entry,fill,risk,execution,costR);
+    const grossR=d*(fill-entry)/risk,netR=grossR-feeR;
+    const netCNY=execution?.spec?round(netR*risk*execution.spec.multiplier):null;
     equity+=netR;peak=Math.max(peak,equity);maxDrawdown=Math.max(maxDrawdown,peak-equity);
-    trades.push({signalTime:rows[i].time,entryTime:rows[j].time,exitTime:rows[k].time,direction:opp.direction,entry,stop,target,exit:exit.price,reason:exit.reason,grossR:round(grossR),netR:round(netR)});
+    trades.push({signalTime:rows[i].time,entryTime:rows[j].time,exitTime:rows[k].time,direction:opp.direction,entry,stop,target,exit:fill,reason:exit.reason,feeR:round(feeR),feeCNY,netCNY,grossR:round(grossR),netR:round(netR)});
     i=k+1;
   }
   const wins=trades.filter(t=>t.netR>0).length, losses=trades.filter(t=>t.netR<0).length;
   const grossWin=trades.reduce((s,t)=>s+Math.max(0,t.netR),0),grossLoss=trades.reduce((s,t)=>s+Math.max(0,-t.netR),0);
-  return {status:'RESEARCH_ONLY',model,mode:options.mode??'STANDARD',nearMisses,periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only end-label hypothesis; live closure assumptions and verification gate unchanged; other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
+  return {status:'RESEARCH_ONLY',model,execution,mode:options.mode??'STANDARD',nearMisses,periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only end-label hypothesis; live closure assumptions and verification gate unchanged; other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open plus modeled slippage; no limit-lock or liquidity model','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
 }
 function selfTestReplay(){
   const b={open:100,high:120,low:90,close:110};
@@ -676,20 +726,22 @@ for(const period of [...new Set(query.periods)]){
  results.push({symbol,period,status:stale?'STALE_CANDIDATE':'PROVISIONAL',productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
  }catch(e){results.push({symbol,period,status:'FAILED',error:e.message});}
 }
+const execution=executionSettings(symbol,query);
+const executionTests=selfTestExecution();
 const selfTests=selfTestOpportunity();
 const opportunity=assessOpportunity(results);
 const replayTests=selfTestReplay();
-const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR});
+const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR,execution});
 const zoneTests=selfTestZones();
 const experimentalOpportunity=assessOpportunity(results,'ZONES_RESEARCH');
-const experimentalReplay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR,model:'ZONES_RESEARCH'});
+const experimentalReplay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR,execution,model:'ZONES_RESEARCH'});
 const chartTests=selfTestChart();
 const strategyTests=selfTestStrategies();
 const strategyModels=['PULLBACK_RESEARCH','BREAKOUT_RESEARCH','RANGE_RESEARCH'];
 const complete=Object.keys(history).length===query.periods.length;
 const strategyMode=['SCALP_RESEARCH','SWING_RESEARCH'].includes(query.mode)?query.mode:'STANDARD';
-const strategies=Object.fromEntries(strategyModels.map(model=>[model,{opportunity:strategyOpportunity(results,model),replay:query.backtest===false?{status:'DISABLED'}:!complete?{status:'INCOMPLETE_DATA'}:backtest(history,{model,mode:strategyMode,costR:query.costR}),holdout:query.holdout===true&&complete?holdoutReplay(history,{model,mode:strategyMode,costR:query.costR}):{status:'DISABLED'}}]));
-const holdout=query.holdout===true?{baseline:holdoutReplay(history,{costR:query.costR}),zones:holdoutReplay(history,{costR:query.costR,model:'ZONES_RESEARCH'})}:{status:'DISABLED'};
+const strategies=Object.fromEntries(strategyModels.map(model=>[model,{opportunity:strategyOpportunity(results,model),replay:query.backtest===false?{status:'DISABLED'}:!complete?{status:'INCOMPLETE_DATA'}:backtest(history,{model,mode:strategyMode,costR:query.costR,execution}),holdout:query.holdout===true&&complete?holdoutReplay(history,{model,mode:strategyMode,costR:query.costR,execution}):{status:'DISABLED'}}]));
+const holdout=query.holdout===true?{baseline:holdoutReplay(history,{costR:query.costR,execution}),zones:holdoutReplay(history,{costR:query.costR,execution,model:'ZONES_RESEARCH'})}:{status:'DISABLED'};
 fs.mkdirSync('reports',{recursive:true});
 for(const r of results){const svg=chartSvg(r,r.period===Math.min(...query.periods)?experimentalReplay.trades:[]);if(svg)fs.writeFileSync('reports/'+symbol+'-'+r.period+'M.svg',svg);}
 const newsTests=selfTestNews();
@@ -698,7 +750,7 @@ const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-const finalReport={version:'2.5',strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+const finalReport={version:'2.6',execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
 fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
 console.log(JSON.stringify(finalReport,null,2));
 console.log('MARKET_REPORT_END');
