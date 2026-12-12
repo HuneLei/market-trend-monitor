@@ -1,0 +1,44 @@
+{
+  "schema": "wide-v2",
+  "sourceRun": 48940829958,
+  "holdout": [
+    "SN2702",
+    "NI2702",
+    "SS2702",
+    "PB2702",
+    "SP2705",
+    "AO2705",
+    "BR2702",
+    "A2705",
+    "B2705",
+    "CS2705",
+    "EG2705",
+    "RM2705",
+    "OI2705",
+    "AP2705",
+    "PF2705",
+    "IM2703"
+  ],
+  "diagnostics": [
+    "CF2705",
+    "FG2701",
+    "MA2701",
+    "SR2705",
+    "TA2705"
+  ],
+  "locked": {
+    "5/8": "STRUCTURE",
+    "5/16": "STRUCTURE",
+    "15/4": "STRUCTURE",
+    "15/8": "STRUCTURE_EMA_AGREE",
+    "15/16": "STATE_GATED",
+    "120/4": "V4_DIRECTION",
+    "240/1": "STRUCTURE_EMA_AGREE",
+    "240/4": "STRUCTURE_EMA_AGREE"
+  },
+  "minimumActive": 200,
+  "minimumContracts": 5,
+  "minimumCoverage": 0.25,
+  "minimumConditional": 100,
+  "note": "Distinct product cohort, historical dates may overlap initial study; no model selection on this cohort; temporal forward validation after 2026-12-12 remains mandatory. 60M unchanged."
+}
