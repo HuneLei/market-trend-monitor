@@ -1,0 +1,71 @@
+name: V4.7 risk and execution stress research
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v47-risk-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: v47-risk-audit
+  cancel-in-progress: true
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node test-v47-risk.mjs
+      - run: node --check v47-risk-audit.mjs
+  audit:
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        symbol: [RU2705, AL2705, SH2701, AU2702, MA2701, FG2701, FU2701, RB2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python contract_history.py
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: node v47-risk-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v47-${{ matrix.symbol }}
+          path: v47-results/
+          retention-days: 30
+          if-no-files-found: warn
+  summarize:
+    needs: audit
+    if: always() && needs.audit.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v47-*
+          path: v47-artifacts
+      - run: node summarize-v47-risk.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v47-summary
+          path: v47-summary/
+          retention-days: 30
