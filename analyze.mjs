@@ -476,6 +476,7 @@ function backtest(history,options={}){
   if(!Number.isFinite(costR)||costR<0||costR>1)throw Error('Invalid backtest costR');
   const reject=x=>rejects[x]=(rejects[x]??0)+1;
   let i=100;
+  if(Number.isFinite(options.startTs)){const j=rows.findIndex(r=>r.ts>=options.startTs);i=j<0?rows.length:Math.max(i,j);}
   while(i<rows.length-1){
     const decision=rows[i].ts;
     // latest potentially available bar under the conservative start-label assumption.
@@ -558,8 +559,42 @@ function selfTestNews(){
  return tests;
 }
 
+// V2.4 chronological holdout: fixed rules, no parameter fitting.
+function holdoutReplay(history,options={}){
+ const periods=Object.keys(history).map(Number).sort((a,b)=>b-a);
+ if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
+ const rows=history[periods.at(-1)];
+ if(rows.length<250)return {status:'INSUFFICIENT_HISTORY'};
+ const cutoff=rows[Math.floor(rows.length*.7)].ts;
+ const train=Object.fromEntries(periods.map(p=>[p,history[p].filter(r=>r.ts<cutoff)]));
+ const summary=r=>{const {trades,nearMisses,...rest}=r;return rest;};
+ return {status:'RESEARCH_ONLY_FIXED_RULES',cutoff:new Date(cutoff).toISOString(),development:summary(backtest(train,options)),holdout:summary(backtest(history,{...options,startTs:cutoff})),note:'70/30 chronological split by trigger candles; development trades do not cross cutoff, holdout uses past warmup only. Same rules, no fitting; not independent validation of previously tuned rules.'};
+}
+function chartSvg(r){
+ const bars=r.chart;
+ if(!Array.isArray(bars)||!bars.length)return null;
+ const W=1200,H=620,left=70,right=100,top=55,bottom=65,plotW=W-left-right,plotH=H-top-bottom;
+ const prices=bars.flatMap(b=>[b.high,b.low,b.ema20].filter(Number.isFinite));
+ const lo=Math.min(...prices),hi=Math.max(...prices),pad=Math.max((hi-lo)*.07,1),min=lo-pad,max=hi+pad;
+ const y=p=>top+(max-p)/(max-min)*plotH,x=i=>left+(i+.5)*plotW/bars.length;
+ const esc=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+ let a=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'">','<rect width="100%" height="100%" fill="#101722"/>','<g font-family="sans-serif" fill="#dce5ef">','<text x="70" y="26" font-size="19">'+esc(r.symbol+' / '+r.period+'M | OHLC + EMA20')+'</text>','<text x="70" y="45" font-size="12">PROVISIONAL DATA / NOT A TRADE SIGNAL / Asia-Shanghai timestamps</text>'];
+ for(let i=0;i<=5;i++){const p=min+(max-min)*i/5;a.push('<path d="M'+left+' '+y(p)+' H'+(W-right)+'" stroke="#35404c"/>','<text x="'+(W-right+9)+'" y="'+(y(p)+4)+'" font-size="12">'+p.toFixed(2)+'</text>');}
+ const zones=(r.zones??[]).filter(z=>z.high>=min&&z.low<=max);
+ for(const z of zones){const yt=y(Math.min(max,z.high)),yb=y(Math.max(min,z.low));a.push('<rect x="'+left+'" y="'+yt+'" width="'+plotW+'" height="'+Math.max(2,yb-yt)+'" fill="#7894aa" opacity=".12"/>');}
+ bars.forEach((b,i)=>{const c=b.close>=b.open?'#24b99a':'#f36c70',w=Math.max(2,plotW/bars.length*.62);a.push('<path d="M'+x(i)+' '+y(b.high)+' V'+y(b.low)+'" stroke="'+c+'" stroke-width="1.4"/>','<rect x="'+(x(i)-w/2)+'" y="'+Math.min(y(b.open),y(b.close))+'" width="'+w+'" height="'+Math.max(1,Math.abs(y(b.open)-y(b.close)))+'" fill="'+c+'"/>');if(i===0||i===bars.length-1||i%20===0)a.push('<text x="'+x(i)+'" y="'+(H-35)+'" text-anchor="'+(i===0?'start':i===bars.length-1?'end':'middle')+'" font-size="11">'+esc(b.time.slice(5,16))+'</text>');});
+ const emaPoints=bars.map((b,i)=>Number.isFinite(b.ema20)?x(i)+','+y(b.ema20):null).filter(Boolean);
+ a.push('<polyline points="'+emaPoints.join(' ')+'" fill="none" stroke="#f3b74b" stroke-width="2"/>','<text x="70" y="'+(H-12)+'" font-size="12" fill="#f3b74b">EMA20</text>','</g></svg>');
+ return a.join('\n');
+}
+function selfTestChart(){
+ const svg=chartSvg({symbol:'SH2701',period:15,chart:[{time:'2026-01-01 10:00:00',open:100,high:103,low:98,close:102,ema20:100}],zones:[]});
+ const tests={svgGenerated:svg?.startsWith('<svg'),emaLine:svg?.includes('polyline'),empty:chartSvg({chart:[]})===null,noNonfinite:!svg?.includes('NaN')};
+ if(Object.values(tests).some(v=>!v))throw Error('Chart tests failed');return tests;
+}
+
 import fs from 'node:fs';
-const query=JSON.parse(fs.readFileSync('query.json','utf8'));
+const query=process.env.MARKET_QUERY_JSON?JSON.parse(process.env.MARKET_QUERY_JSON):JSON.parse(fs.readFileSync('query.json','utf8'));
 const symbol=String(query.symbol).toUpperCase();
 if(!/^[A-Z]{1,3}[0-9]{4}$/.test(symbol)||Number(symbol.slice(-2))<1||Number(symbol.slice(-2))>12)throw Error('Invalid domestic futures contract');
 if(!Array.isArray(query.periods)||!query.periods.length||query.periods.some(p=>![5,15,30,60].includes(p)))throw Error('Unsupported period');
@@ -590,12 +625,18 @@ const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).len
 const zoneTests=selfTestZones();
 const experimentalOpportunity=assessOpportunity(results,'ZONES_RESEARCH');
 const experimentalReplay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR,model:'ZONES_RESEARCH'});
+const chartTests=selfTestChart();
+const holdout=query.holdout===true?{baseline:holdoutReplay(history,{costR:query.costR}),zones:holdoutReplay(history,{costR:query.costR,model:'ZONES_RESEARCH'})}:{status:'DISABLED'};
+fs.mkdirSync('reports',{recursive:true});
+for(const r of results){const svg=chartSvg(r);if(svg)fs.writeFileSync('reports/'+symbol+'-'+r.period+'M.svg',svg);}
 const newsTests=selfTestNews();
 const fundamentals=await fundamentalEvidence(symbol,query.fundamentals===true);
 const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'2.3',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results},null,2));
+const finalReport={version:'2.4',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
+console.log(JSON.stringify(finalReport,null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
