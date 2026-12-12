@@ -259,6 +259,60 @@ function analyze(rows) {
 }
 
 
+function assessOpportunity(results) {
+  const valid=results.filter(r=>r.status==='PROVISIONAL').sort((a,b)=>b.period-a.period);
+  const main=valid[0], trigger=valid.at(-1);
+  if(!main||!trigger||valid.length!==results.length) return {status:'BLOCKED',direction:'UNKNOWN',score:null,blockers:['DATA_UNAVAILABLE_OR_STALE'],plan:null};
+  const d=main.direction;
+  const multi=valid.length>1;
+  const aligned=multi&&d!==0&&valid.every(r=>r.direction===d);
+  const timeAligned=valid.every(r=>Math.abs(r.lastOHLC.ts-main.lastOHLC.ts)<=main.period*60000);
+  const dataVerified=valid.every(r=>r.productionEligible===true&&r.timestampSemanticsVerified===true&&r.sessionVerified===true&&r.calendarVerified===true&&r.contractIdentityVerified===true);
+  const extension=Math.max(...valid.map(r=>Math.abs(r.distanceFromEMA_ATR)));
+  const highExtension=extension>=2.5;
+  const entry=trigger.lastOHLC.close, pivot=d===1?trigger.structure.confirmedLow:d===-1?trigger.structure.confirmedHigh:null;
+  const stop=Number.isFinite(pivot)&&d*(entry-pivot)>0?round(pivot-d*trigger.atr14*.1):null;
+  const risk=stop===null?null:round(d*(entry-stop));
+  const obstacles=[...new Set(valid.flatMap(r=>d===1?r.resistanceCandidates:d===-1?r.supportCandidates:[]))].filter(p=>d*(p-entry)>0).sort((a,b)=>d*(a-b));
+  const obstacle=obstacles[0]??null;
+  const roomR=risk>0&&obstacle!==null?round(d*(obstacle-entry)/risk):null;
+  const bar=trigger.lastOHLC;
+  const range=bar.high-bar.low;
+  const bodyRatio=range>0?d*(bar.close-bar.open)/range:0;
+  const closePosition=range>0?(d===1?(bar.close-bar.low)/range:(bar.high-bar.close)/range):0;
+  const candleQuality=d!==0&&bodyRatio>=.6&&closePosition>=.75;
+  const pattern=d===1?(trigger.newBreakUp||trigger.patterns.includes('BULL_RETEST_CANDIDATE')):d===-1?(trigger.newBreakDown||trigger.patterns.includes('BEAR_RETEST_CANDIDATE')):false;
+  const breakdown={
+    alignment:aligned?25:0,
+    structure:d!==0&&trigger.structureBias===d?round(trigger.structureConfidence*.2):0,
+    location:d!==0&&!highExtension?(extension<=1?20:10):0,
+    signalCandle:candleQuality?15:0,
+    room:roomR!==null&&roomR>=2?10:0,
+    directionalPattern:pattern?10:0
+  };
+  const score=Math.round(Object.values(breakdown).reduce((a,b)=>a+b,0));
+  const blockers=[];
+  if(!dataVerified)blockers.push('DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
+  if(!multi)blockers.push('MULTI_PERIOD_REQUIRED');
+  if(!timeAligned)blockers.push('PERIOD_TIMESTAMPS_MISMATCH');
+  if(!aligned)blockers.push('DIRECTION_NOT_ALIGNED');
+  if(highExtension)blockers.push('HIGH_EMA_EXTENSION_CHASE_RISK');
+  if(!candleQuality||!pattern)blockers.push('NO_QUALIFIED_DIRECTIONAL_SIGNAL');
+  if(!(risk>0))blockers.push('NO_STRUCTURE_STOP');
+  if(roomR===null||roomR<2)blockers.push('ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN');
+  if(score<80)blockers.push('QUALITY_BELOW_80');
+  return {status:blockers.length?'BLOCKED':'RULE_CANDIDATE',direction:d===1?'LONG':d===-1?'SHORT':'NEUTRAL',mainPeriod:main.period,triggerPeriod:trigger.period,alignment:aligned?'ALIGNED':multi?'NOT_ALIGNED':'SINGLE_PERIOD',timeAligned,dataVerified,highExtension,maxExtensionATR:extension,score,scoreBreakdown:breakdown,grade:score>=90?'A+':score>=80?'A':score>=70?'B':score>=60?'C':'D',blockers,plan:risk>0?{status:'ILLUSTRATIVE_ONLY',entryReference:entry,stopReference:stop,structurePivot:pivot,riskPoints:risk,nearestKnownObstacle:obstacle,roomToObstacleR:roomR,targets:[1,2,3].map(r=>({r,price:round(entry+d*r*risk)})),note:'Hypothetical close reference, not an executable order; tick size, slippage, fees, calendar and candle closure are not verified.'}:null};
+}
+function selfTestOpportunity(){
+  const base={status:'PROVISIONAL',direction:-1,structureBias:-1,structureConfidence:75,structure:{confirmedHigh:110,confirmedLow:90},lastOHLC:{ts:1000000,open:103,high:104,low:99,close:100},atr14:2,distanceFromEMA_ATR:-3,patterns:[],supportCandidates:[99],resistanceCandidates:[110]};
+  const a=assessOpportunity([{...base,period:60},{...base,period:15}]);
+  const b=assessOpportunity([{...base,period:60},{...base,period:15,direction:1}]);
+  const c=assessOpportunity([{...base,period:60},{period:15,status:'FAILED'}]);
+  const tests={alignedBlocked:a.alignment==='ALIGNED'&&a.status==='BLOCKED',extensionBlocked:a.blockers.includes('HIGH_EMA_EXTENSION_CHASE_RISK'),unverifiedBlocked:a.blockers.includes('DATA_AND_CANDLE_CLOSURE_UNVERIFIED'),shortTargets:a.plan?.targets[1].price===79.6,nearObstacleBlocked:a.plan?.roomToObstacleR<2,conflictBlocked:b.blockers.includes('DIRECTION_NOT_ALIGNED'),partialFailureBlocked:c.plan===null&&c.status==='BLOCKED'};
+  if(Object.values(tests).some(v=>!v))throw Error('Opportunity self-test failed: '+JSON.stringify(tests));
+  return tests;
+}
+
 import fs from 'node:fs';
 const query=JSON.parse(fs.readFileSync('query.json','utf8'));
 const symbol=String(query.symbol).toUpperCase();
@@ -282,7 +336,9 @@ for(const period of [...new Set(query.periods)]){
  results.push({symbol,period,status:stale?'STALE_CANDIDATE':'PROVISIONAL',productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
  }catch(e){results.push({symbol,period,status:'FAILED',error:e.message});}
 }
+const selfTests=selfTestOpportunity();
+const opportunity=assessOpportunity(results);
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'0.8',query,generatedAt:new Date().toISOString(),results},null,2));
+console.log(JSON.stringify({version:'0.9',query,generatedAt:new Date().toISOString(),selfTests,opportunity,results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
