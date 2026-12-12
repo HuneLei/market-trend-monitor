@@ -1,4 +1,4 @@
-name: V4.0 On-demand Price Action
+name: V5.1 Hybrid On-demand Price Action
 on:
   workflow_dispatch:
     inputs:
@@ -7,6 +7,14 @@ on:
         required: false
         type: string
         default: ''
+      engine:
+        description: 'Hybrid research / V4.1 fallback'
+        required: false
+        type: choice
+        options:
+          - HYBRID
+          - V41_ONLY
+        default: HYBRID
   push:
     paths:
       - query.json
@@ -34,11 +42,12 @@ jobs:
           key: pip-tqsdk-3.10.6-python3.11-${{ runner.os }}
       - run: python -m pip install 'tqsdk==3.10.6'
       - run: python -m py_compile tq_collect.py
-      - run: node analyze.mjs
+      - run: node v51-daily.mjs
         env:
           TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
           TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
           MARKET_QUERY_TEXT: ${{ inputs.query }}
+          V51_DAILY_MODE: ${{ vars.V51_DAILY_MODE == 'V41_ONLY' && 'V41_ONLY' || inputs.engine || vars.V51_DAILY_MODE || 'HYBRID' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
