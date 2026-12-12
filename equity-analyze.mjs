@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {analyze} from './analyze.mjs';
 import {requestEquityJson} from './equity-transport.mjs';
 import {fetchSina,chooseEquitySources} from './equity-sina.mjs';
+import {aggregateFive,compareAggregate,fieldDiff,calendarDiagnostic} from './equity-accuracy.mjs';
 import {marketState,patternResearch} from './price-action-v4.mjs';
 
 export function parseEquityQuery(input){
@@ -102,9 +103,11 @@ async function collect(provider,fn,symbol,p,now){
  catch(e){return {provider,status:'FAILED',stage:e.stage??(transport?'VALIDATE':'TRANSPORT'),error:/^[A-Z0-9_]+$/.test(e.message)?e.message:e.name,transport:e.transport??transport??null};}
 }
 export async function runEquity(input){
- const q=parseEquityQuery(input),now=Date.now(),results=[];
- for(const p of [...new Set(['D',...q.periods])]){
+ const q=parseEquityQuery(input),now=Date.now(),results=[],series=new Map();
+ const collectPeriods=[...new Set(['D',...(q.periods.some(p=>[15,30,60].includes(p))?[5]:[]),...q.periods])];
+ for(const p of collectPeriods){
   const sources=await Promise.all([collect('TENCENT',tencent,q.symbol,p,now),collect('EASTMONEY',eastmoney,q.symbol,p,now),collect('SINA',fetchSina,q.symbol,p,now)]);
+  series.set(p,sources);
   const chosen=chooseSources(sources),legacy=chooseSources(sources.filter(x=>x.provider!=='SINA')),sourceGate={status:chosen.status,grade:chosen.grade,reason:chosen.reason,legacyStatus:legacy.status,legacyGrade:legacy.grade,legacyReason:legacy.reason,pairComparisons:chosen.pairComparisons},diagnostics=sources.map(({rows,...x})=>({...x,count:rows?.length??0,latest:rows?.at(-1)?.time??null}));
   if(chosen.status!=='PROVISIONAL'){results.push({period:p,status:'BLOCKED',reason:chosen.reason,comparison:chosen.comparison,sourceGate,diagnostics});continue;}
   try{
@@ -113,6 +116,23 @@ export async function runEquity(input){
    results.push({period:p,status:'PROVISIONAL',source:chosen.selected.provider,grade:chosen.grade,comparison:chosen.comparison,sourceGate,diagnostics,...derived,lastOHLC,marketState:marketState(rows,r),patternResearch:patternResearch(rows,r)});
   }catch(e){results.push({period:p,status:'BLOCKED',reason:'ANALYSIS_FAILED',diagnostics});}
  }
+ // V1.3 diagnostics only: retain the existing selection gate and never substitute aggregated bars.
+ for(const r of results){
+  const sources=series.get(r.period)??[],good=sources.filter(s=>s.status==='OK'),pairs=[],sameSource=[],calendar=[];
+  for(let i=0;i<good.length;i++)for(let j=i+1;j<good.length;j++){
+   pairs.push({providers:[good[i].provider,good[j].provider],...fieldDiff(good[i].rows,good[j].rows,r.period)});
+  }
+  for(const s of good){
+   const low=series.get(5)?.find(x=>x.provider===s.provider&&x.status==='OK');
+   if(low&&r.period!==5){
+    const a=aggregateFive(low.rows,r.period,now);
+    sameSource.push({provider:s.provider,...compareAggregate(a,s.rows,r.period),lowCount:low.rows.length,scope:'SAME_PROVIDER_ONLY'});
+   }
+   const d=series.get('D')?.find(x=>x.provider===s.provider&&x.status==='OK');
+   if(d&&r.period!=='D')calendar.push({provider:s.provider,...calendarDiagnostic(s.rows,d.rows,r.period,now)});
+  }
+  r.accuracy={pairs,sameSource,calendar,mode:'SHADOW_DIAGNOSTIC_ONLY',sourceGateUnchanged:true};
+ }
  const daily=results.find(x=>x.period==='D');
  for(const r of results.filter(x=>x.period!=='D'&&x.status==='PROVISIONAL')){
   const latest=r.lastTime.slice(0,10),today=day(now),d=daily?.lastTime?.slice(0,10);
@@ -120,10 +140,10 @@ export async function runEquity(input){
   if(daily?.status!=='PROVISIONAL'||(!expectedToday&&latest!==d)){
    r.status='BLOCKED';r.reason='DAILY_INTRADAY_DATE_UNCONFIRMED';
    // Do not expose derived analysis of blocked periods.
-   for(const k of Object.keys(r))if(!['period','status','reason','diagnostics','source','grade','comparison','sourceGate'].includes(k))delete r[k];
+   for(const k of Object.keys(r))if(!['period','status','reason','diagnostics','source','grade','comparison','sourceGate','accuracy'].includes(k))delete r[k];
   }
  }
- return {version:'equity-1.2-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},formalSignalsEnabled:false,limitations:['Unadjusted prices only; corporate actions not independently verified.','Sina identity is request-scoped, not independently echoed; never accepted alone. All available valid source pairs must pass unchanged thresholds; no majority override.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
+ return {version:'equity-1.3-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},auxiliary5M:!q.periods.includes(5)?results.find(x=>x.period===5)?.diagnostics??null:null,formalSignalsEnabled:false,limitations:['5M aggregation and field/calendar diagnostics do not override original source gate. Limited 5M history, incomplete buckets omitted; no official calendar or auction attribution.','Unadjusted prices only; corporate actions not independently verified.','Sina identity is request-scoped, not independently echoed; never accepted alone. All available valid source pairs must pass unchanged thresholds; no majority override.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  await import('./test-equity-transport.mjs');
