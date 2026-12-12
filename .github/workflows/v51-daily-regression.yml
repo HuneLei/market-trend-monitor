@@ -1,0 +1,26 @@
+name: V5.1 daily integration regression
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v51-daily-regression.yml
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify unchanged engines and equity files
+        run: git diff --exit-code 50b81f931cd851651cc2bc3aea5e78b4ec4fd300 HEAD -- analyze.mjs tq_collect.py price-action-v4.mjs price-action-v43.mjs price-action-v44.mjs price-action-v45.mjs price-action-v46.mjs price-action-v47.mjs price-action-v51-shadow.mjs price-action-v51-wide.mjs v51-report.mjs 'equity*' 'test-equity*' '.github/workflows/equity*'
+      - run: node test-v51-shadow.mjs
+      - run: node test-v51-wide.mjs
+      - run: node test-v51-report.mjs
+      - run: node test-v51-daily.mjs
+      - run: node --check v51-daily.mjs
