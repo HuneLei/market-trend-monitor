@@ -1,4 +1,4 @@
-name: Market Data Test V0.5.1
+name: Market Data Test V0.5.2
 
 on:
   workflow_dispatch:
@@ -35,7 +35,7 @@ jobs:
             unzip -o previous.zip -d previous
           fi
 
-      - name: Market Trend Engine V0.5.1
+      - name: Market Trend Engine V0.5.2
         env:
           ITICK_TOKEN: ${{ secrets.ITICK_TOKEN }}
         run: |
@@ -400,38 +400,41 @@ jobs:
               endpoints.has(cn(r.ts).slice(11,16));
           }
           async function discover(prefix) {
-            // Discover all listed contracts via the exchange-wide quote list.
-            const node = prefix === 'SH' ? 'czce_qh' : 'shfe_qh';
+            // Eastmoney candidate quote feed; field mapping must be verified.
+            const market = prefix === 'SH' ? '114' : '113';
             const found = new Map();
             let complete = false;
             for(let page=1;page<=30;page++){
-              const q = new URLSearchParams({page:String(page),num:'80',sort:'symbol',asc:'1',node,base:'futures'});
-              const data = await request(quoteBase+'?'+q);
-              if(!Array.isArray(data)) throw Error('Invalid quote list');
-              console.log('QUOTE_DIAGNOSTIC',JSON.stringify({prefix,node,page,count:data.length,sample:data.slice(0,2)}));
-              if(!data.length){complete=true;break;}
-              for(const r of data){
-                const symbol=String(r.symbol??'').toUpperCase();
-                if(!new RegExp('^'+prefix+'[0-9]{3,4}$').test(symbol)) continue;
-                const position=Number(r.position), volume=Number(r.volume);
-                if(r.position==null||r.volume==null||!Number.isFinite(position)||!Number.isFinite(volume)||position<0||volume<0) continue;
-                found.set(symbol,{symbol,position,volume,quoteTime:r.ticktime??r.time??null});
+              const q=new URLSearchParams({pn:String(page),pz:'100',po:'1',np:'1',fltt:'2',invt:'2',fid:'f12',fs:'m:'+market,fields:'f12,f13,f14,f5,f108,f124'});
+              const raw=await request('https://push2.eastmoney.com/api/qt/clist/get?'+q);
+              const data=raw?.data;
+              const rows=Array.isArray(data?.diff)?data.diff:Object.values(data?.diff??{});
+              console.log('EASTMONEY_DIAGNOSTIC',JSON.stringify({prefix,page,total:data?.total,count:rows.length,sample:rows.slice(0,2)}));
+              if(!Number.isFinite(Number(data?.total))||!rows.length) break;
+              for(const r of rows){
+                const symbol=String(r.f12??'').toUpperCase();
+                if(!new RegExp('^'+prefix+'[0-9]{3,4}$').test(symbol))continue;
+                const position=Number(r.f108),volume=Number(r.f5);
+                if(r.f108==null||r.f5==null||!Number.isFinite(position)||!Number.isFinite(volume)||position<=0||volume<0)continue;
+                found.set(symbol,{symbol,position,volume,quoteTime:r.f124??null});
               }
-              if(data.length<80){complete=true;break;}
+              if(page*100>=Number(data.total)){complete=true;break;}
             }
-            const ranked=[...found.values()].sort((a,b)=>b.position-a.position||b.volume-a.volume||a.symbol.localeCompare(b.symbol));
-            if(!complete||!ranked.length||ranked[0].position<=0) throw Error('Incomplete or empty contract universe');
+            const ranked=[...found.values()].sort((a,b)=>b.position-a.position||b.volume-a.volume);
+            if(!complete||!ranked.length)throw Error('Eastmoney contract list unavailable or incomplete');
             return ranked;
           }
           async function futures(prefix){
             try {
-              const ranked=await discover(prefix);
+              let ranked=[], discoveryError=null;
+              try { ranked=await discover(prefix); } catch(e) { discoveryError=e.message; }
               contractCandidates.push({prefix,ranked});
-              const chosen=ranked[0];
+              const chosen=ranked[0]??{symbol:prefix+'0'};
               const symbol=chosen.symbol;
               const raw=await request(BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type=60');
               const rows=normalize(raw);
-              const eligible=rows.filter(r=>sessionCandidate(r)&&r.ts+HOUR<=NOW);
+              const eligible=rows.filter(r=>r.ts+HOUR<=NOW);
+              const sessionMismatchCount=eligible.filter(r=>!sessionCandidate(r)).length;
               const report=analyze(eligible);
               const last=report.lastOHLC;
               const fingerprint=JSON.stringify([symbol,last.ts,last.open,last.high,last.low,last.close]);
@@ -441,12 +444,12 @@ jobs:
               const duplicate=old?.fingerprint===fingerprint;
               const changed=old ? old.provisionalTrend!==report.provisionalTrend : null;
               const switched=old ? old.symbol!==symbol : false;
-              const status=stale?'STALE_CANDIDATE':regressed?'REGRESSED':duplicate?'DUPLICATE':'PROVISIONAL';
+              const status=stale?'STALE_CANDIDATE':regressed?'REGRESSED':duplicate?'DUPLICATE':ranked.length?'PROVISIONAL':'CONTINUOUS_FALLBACK';
               const result={prefix,symbol,source:'Sina',status,productionEligible:false,
                 mainContractVerified:false,selectionRule:'highest reported open interest, then volume',
-                selectedQuote:chosen,sessionVerified:false,timestampSemanticsVerified:false,
+                selectedQuote:ranked.length?chosen:null,discoveryError,contractSource:ranked.length?'Eastmoney candidate':'Sina continuous fallback',sessionVerified:false,timestampSemanticsVerified:false,
                 freshnessVerified:false,calendarVerified:false,
-                excludedBars:rows.length-eligible.length,duplicate,contractSwitched:switched,
+                sessionMismatchCount,excludedBars:rows.length-eligible.length,duplicate,contractSwitched:switched,
                 previousTrend:old?.provisionalTrend??null,trendChanged:switched?null:changed,
                 ...report,fingerprint};
               results.push(result);
@@ -533,7 +536,7 @@ jobs:
           console.log('MARKET_REPORT_BEGIN');
 
           console.log(JSON.stringify({
-            version: '0.5.1',
+            version: '0.5.2',
             generatedAt: new Date().toISOString(),
             mode: 'validation_only',
             productionReady: false,
