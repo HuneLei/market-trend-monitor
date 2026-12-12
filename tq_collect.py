@@ -65,12 +65,14 @@ def collect(df,p,session,calendar,quote_ms,quote_price,as_of):
         # Regular night exists only if next weekday is also a trading day; special arrangements remain provisional.
         expected.update(slots(day,session,p,calendar.get(next_weekday(day),False)))
     if not expected: raise ValueError("CALENDAR_EMPTY")
+    if len(records)<100: raise ValueError("INSUFFICIENT_SNAPSHOT_HISTORY")
     first=records[0]["startTs"]
     unexpected=[r["startTime"] for r in records if r["startTs"] not in expected]
     if unexpected: return {"period":p,"status":"FAILED","error":"SESSION_BUCKET_MISMATCH","unexpectedCount":len(unexpected),"examples":unexpected[-5:]}
     closed=[]
     for i,r in enumerate(records):
         end=expected[r["startTs"]]
+        if end+90000>now: continue
         if i<len(records)-1:
             # A later provider bar is evidence of completion, never use a future end.
             if end>records[i+1]["startTs"]: raise ValueError("OVERLAPPING_BAR")
@@ -161,7 +163,7 @@ def main():
         expected_minutes=expected_minute_slots(calendar,session)
         minute_rows=[]
         try:
-            one=api.get_kline_serial(code,60,data_length=10000)
+            one=api.get_kline_serial(code,60,data_length=8000)
             qms=ms(datetime.fromisoformat(q.datetime).replace(tzinfo=TZ))
             md=collect(one,1,session,calendar,qms,float(q.last_price),as_of)
             minute_rows=md.get("rows",[]) if md.get("status")=="OK" else []
