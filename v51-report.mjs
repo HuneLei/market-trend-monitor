@@ -1,6 +1,7 @@
 // V5.1 report layer. Public output is derived research only; prices/charts are private opt-in.
 import fs from 'node:fs';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {randomBytes} from 'node:crypto';
 import {compareHybrid as wide} from './price-action-v51-wide.mjs';
 import {shadowGate} from './price-action-v51-shadow.mjs';
@@ -86,6 +87,6 @@ export function writeCharts(root,input,r,env=process.env){
  }catch{return {status:'PRIVATE_WRITE_BLOCKED',records:records.map(p=>p.status==='PREPARED'?{...p,status:'PRIVATE_WRITE_BLOCKED'}:p),publicExport:false};}
 }
 export function compareHybrid(input){
- const r=wide(input),root=path.dirname(new URL(import.meta.url).pathname);
+ const r=wide(input),root=path.dirname(fileURLToPath(import.meta.url));
  return {...r,reportZh:reportZh(r),chartPolicy:writeCharts(root,input,r),formalSignalsEnabled:false,eligibleForPromotion:false};
 }
