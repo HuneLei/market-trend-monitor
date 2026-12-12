@@ -1,4 +1,4 @@
-name: V3.0 Multi-contract Research
+name: V3.2 Multi-contract Research
 on:
   workflow_dispatch:
   push:
@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 8
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         include:
           - symbol: SH2701
@@ -25,6 +25,8 @@ jobs:
             query: '{"symbol":"MA2701","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
           - symbol: FG2701
             query: '{"symbol":"FG2701","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
+          - symbol: AL2705
+            query: '{"symbol":"AL2705","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
           - symbol: AU2702
             query: '{"symbol":"AU2702","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
     steps:
@@ -32,8 +34,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python -m py_compile tq_collect.py
       - run: node analyze.mjs
         env:
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
           MARKET_QUERY_JSON: ${{ matrix.query }}
       - uses: actions/upload-artifact@v4
         if: always()
