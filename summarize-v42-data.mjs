@@ -1,0 +1,10 @@
+import fs from 'node:fs';import path from 'node:path';
+const universe=['CF2705','FG2701','MA2701','OI2705','RM2705','SR2705','TA2705','PF2705','AP2705','RU2705'];
+const walk=d=>fs.existsSync(d)?fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):[path.join(d,e.name)]):[];
+const reports=walk('v42-artifacts').filter(f=>f.endsWith('.json')).map(f=>JSON.parse(fs.readFileSync(f,'utf8'))).filter(r=>r.schema==='v42-data-audit'&&universe.includes(r.symbol));
+const unique=universe.flatMap(symbol=>reports.filter(r=>r.symbol===symbol).slice(0,1));
+const rows=unique.flatMap(r=>r.periods.map(p=>({symbol:r.symbol,...p})));
+const summary={schema:'v42-data-audit',received:unique.length,expected:universe.length,missing:universe.filter(s=>!unique.some(r=>r.symbol===s)),passed:rows.filter(r=>r.status==='OK').length,blocked:rows.filter(r=>r.status!=='OK').length,expectedPeriods:universe.length*6,excludedPrefixByPeriod:rows.map(r=>({symbol:r.symbol,period:r.period,excluded:r.historyIdentity?.excludedPrefix??null})),rows,note:'Research scope only. History window is not verified exchange listing date. No production changes or raw OHLC.'};
+fs.mkdirSync('v42-summary',{recursive:true});fs.writeFileSync('v42-summary/summary.json',JSON.stringify(summary,null,2));
+const md=['# V4.2 合约历史数据诊断','', '报告 '+summary.received+'/'+summary.expected+'；通过 '+summary.passed+'/'+summary.expectedPeriods+'；缺失 '+(summary.missing.join('、')||'无'),'','| 合约 | 周期 | 状态 | 保留根数 | 隔离旧前缀 | OHLC匹配 | 原因 |','|---|---:|---|---:|---:|---|---|',...rows.map(r=>'| '+[r.symbol,r.period+'M',r.status,r.count??0,r.historyIdentity?.excludedPrefix??'未知',(r.aggregation?.matched??0)+'/'+(r.aggregation?.comparable??0),r.error??'—'].join(' | ')+' |'),'','历史窗口仅为保守研究边界，非挂牌日期认证。'].join('\n');fs.writeFileSync('v42-summary/report.md',md);if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,md);
+console.log('V42_SUMMARY_BEGIN');console.log(JSON.stringify(summary));console.log('V42_SUMMARY_END');
