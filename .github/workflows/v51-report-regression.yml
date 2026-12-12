@@ -1,0 +1,38 @@
+name: V5.1 Chinese report regression
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v51-report-regression.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify frozen engines
+        run: git diff --exit-code ea543e6487afddf824b3bc3cf26293265efdd255 HEAD -- analyze.mjs tq_collect.py price-action-v4.mjs price-action-v43.mjs price-action-v44.mjs price-action-v45.mjs price-action-v46.mjs price-action-v47.mjs price-action-v51-shadow.mjs price-action-v51-wide.mjs v51-shadow-audit.mjs v51-wide-audit.mjs .github/workflows/on-demand.yml
+      - run: node test-v51-shadow.mjs
+      - run: node test-v51-wide.mjs
+      - run: node test-v51-report.mjs
+      - run: node --check v51-local-report.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v51-wide-*
+          path: v51-existing-artifacts
+          run-id: 49000533176
+          github-token: ${{ github.token }}
+      - run: node v51-report-regression.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v51-chinese-reports
+          path: v51-chinese-reports/
+          retention-days: 14
