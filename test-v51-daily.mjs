@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';import fs from 'node:fs';
+import {PERIODS} from './price-action-v51-wide.mjs';import {analyze} from './analyze.mjs';import {marketState,patternResearch} from './price-action-v4.mjs';import {buildDaily,dailyMode} from './v51-daily-report.mjs';import {buildDailyEntry} from './v51-daily.mjs';
+let n=0;const eq=(a,b)=>{assert.equal(a,b);n++;};const ok=x=>{assert.ok(x);n++;};
+const now=Date.UTC(2026,11,11,7),symbol='BR2702',spec={tick:.2,multiplier:10};
+const mk=p=>Array.from({length:420},(_,i)=>{const ts=now-(419-i)*p*60000,close=100+i*.035+Math.sin(i*.35)*.7,open=close-Math.cos(i*.27)*.2;return {id:i,ts,endTs:ts,startTs:ts-p*60000,time:new Date(ts+28800000).toISOString().slice(0,19).replace('T',' '),open,high:Math.max(open,close)+.2,low:Math.min(open,close)-.2,close};});
+const history=Object.fromEntries(PERIODS.map(p=>[p,mk(p)]));
+const results=PERIODS.map(period=>{const rows=history[period],r=analyze(rows);return {...r,period,status:'PROVISIONAL',contractIdentityVerified:true,researchEndLabel:true,marketState:marketState(rows,r),patternResearch:patternResearch(rows,r)};});
+const reliability=results.map(r=>({period:r.period,primary:'TQSDK',grade:'C_TQ_PRIMARY',providerPeriod:{count:r.candleCount,missingCount:0,aggregation:{latest:'MATCH',comparable:40,matched:40,mismatch:0,incomplete:0}}}));
+const input={symbol,query:{symbol,periods:PERIODS},results,reliability,history,spec,contextV4:{context:'ALIGNED'},opportunity:{score:40},provider:'TQSDK',asOf:new Date(now+90000).toISOString()};
+
+const extra={replay:{status:'OK',totalR:2,trades:[{open:999}]},release:{failedChecks:['independentOHLC']}};
+const a=await buildDaily(input,extra,undefined,{});
+eq(a.out.version,'5.1-hybrid-research');eq(a.out.integration.status,'RESEARCH_ONLY');eq(a.out.results.length,4);eq(a.exitCode,0);
+eq(a.out.hybrid.periods.every(p=>p.shadowStatus==='OK'),true);eq(a.out.hybrid.chartPolicy.status,'DISABLED_PUBLIC_EXPORT');
+eq(a.out.formalSignalsEnabled,false);eq(a.out.eligibleForPromotion,false);eq(a.out.integration.collectorInvocations,1);
+ok(!JSON.stringify(a.out).includes('"open":')&&!JSON.stringify(a.out).includes('<svg')&&!JSON.stringify(a.out).includes('"lastOHLC"'));
+ok(a.md.includes('正式交易信号未放行'));
+let loads=0;const failure=async()=>{loads++;throw Error('TEST');};
+const fallback=await buildDaily(input,extra,failure,{});eq(loads,1);eq(fallback.out.version,'4.1-research-safe');eq(fallback.out.integration.status,'FALLBACK_V41_SAME_SNAPSHOT');assert.deepEqual(a.out.results,fallback.out.results);n++;
+const rollback=await buildDaily(input,extra,failure,{V51_DAILY_MODE:'V41_ONLY'});eq(loads,1);eq(rollback.out.integration.status,'DISABLED_BY_ROLLBACK');
+eq(dailyMode({...input.query,engine:'V41_ONLY'},{}),'V41_ONLY');eq(dailyMode({...input.query,engine:'HYBRID'},{V51_DAILY_MODE:'V41_ONLY'}),'V41_ONLY');assert.throws(()=>dailyMode(input.query,{V51_DAILY_MODE:'bad'}));n++;
+const blocked=await buildDaily({...input,results:results.map(r=>r.period===5?{...r,status:'SOURCE_CONFLICT'}:r)},extra,undefined,{});
+eq(blocked.exitCode,1);eq(blocked.out.results[0].status,'SOURCE_CONFLICT');eq(blocked.out.results[0].lastTime,undefined);eq(blocked.out.hybrid.periods[0].shadowStatus,'BLOCKED');
+const legacy=await buildDaily({...input,query:{...input.query,backtest:true}},extra,failure,{});eq(loads,1);eq(legacy.out.integration.status,'LEGACY_BACKTEST_ONLY');eq(legacy.out.backtest.baseline.totalR,2);eq(legacy.out.backtest.baseline.trades,undefined);
+const src=fs.readFileSync(new URL('./analyze.mjs',import.meta.url),'utf8'),entry=buildDailyEntry(src);ok(entry.includes('dailyMode(query);'));ok(entry.includes('await buildDaily('));ok(!entry.includes("fs.writeFileSync('reports/'+symbol"));assert.throws(()=>buildDailyEntry(src+' '),/BASELINE_BLOB_MISMATCH/);n++;
+console.log('V51_DAILY_TESTS '+n+'/'+n+' passed');
