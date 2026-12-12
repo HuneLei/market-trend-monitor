@@ -33,7 +33,8 @@ export function summarizeEvidence(e,p){
  if(e.combos&&!rows.length)return fail('MISSING_COVERAGE');
  const missing=Array.isArray(p.missing)?p.missing:[];
  if(e.stage==='V4.9'&&(!int(p.passedBothCount)||p.passedBothCount!==p.screens.filter(s=>s.passedBothHistoricalScreens===true).length))return fail('SCREEN_COUNT_MISMATCH');
- return {...e,status:'EVIDENCE_READ',received:p.received,missing,passed:e.combos?passed:null,blockedOrMissing:e.combos?e.combos-passed:null,passedBothHistoricalScreens:e.stage==='V4.9'?p.passedBothCount:null};
+ const outcome=e.stage==='V4.8'&&p.totals?Object.fromEntries(['STRUCTURE_BASE','SCORE80_GATE'].flatMap(model=>['BASE_ASSUMPTION','STRESS_ASSUMPTION'].map(scenario=>{const records=Object.entries(p.totals).filter(([key])=>key.endsWith(':'+model+':'+scenario)).map(([,x])=>x);return [model+':'+scenario,{closed:records.reduce((s,x)=>s+x.closed,0),netR:records.reduce((s,x)=>s+x.netR,0),note:'Independent accounts and overlapping timeframes; not portfolio return.'}];}))):e.stage==='V4.9'?p.screens.map(s=>({pair:s.pair,model:s.model,passedBothHistoricalScreens:s.passedBothHistoricalScreens,scenarios:Object.fromEntries(Object.entries(s.scenarios??{}).map(([k,v])=>[k,{closed:v.closed,activeContracts:v.activeContracts,netR:v.netR,profitFactor:v.profitFactor,failedChecks:Object.entries(v.checks??{}).filter(([,ok])=>!ok).map(([k])=>k)}]))})):null;
+ return {...e,status:'EVIDENCE_READ',received:p.received,missing,outcome,passed:e.combos?passed:null,blockedOrMissing:e.combos?e.combos-passed:null,passedBothHistoricalScreens:e.stage==='V4.9'?p.passedBothCount:null};
 }
 export function finalDecision(stages,regressionVerified){
  const complete=stages.length===EVIDENCE.length&&EVIDENCE.every(e=>stages.some(s=>s.stage===e.stage&&s.status==='EVIDENCE_READ'));
