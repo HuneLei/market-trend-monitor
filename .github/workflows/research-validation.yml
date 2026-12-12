@@ -1,4 +1,4 @@
-name: V2.7 Multi-contract Research
+name: V2.8 Multi-contract Research
 on:
   workflow_dispatch:
   push:
@@ -16,17 +16,17 @@ jobs:
       matrix:
         include:
           - symbol: SH2701
-            query: '{"symbol":"SH2701","periods":[5,15,60],"holdout":true,"sensitivity":true,"fundamentals":false}'
+            query: '{"symbol":"SH2701","periods":[5,15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
           - symbol: RU2705
-            query: '{"symbol":"RU2705","periods":[15,60],"holdout":true,"sensitivity":true,"fundamentals":false}'
+            query: '{"symbol":"RU2705","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
           - symbol: FU2701
-            query: '{"symbol":"FU2701","periods":[15,60],"holdout":true,"sensitivity":true,"fundamentals":false}'
+            query: '{"symbol":"FU2701","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
           - symbol: MA2701
-            query: '{"symbol":"MA2701","periods":[15,60],"holdout":true,"sensitivity":true,"fundamentals":false}'
+            query: '{"symbol":"MA2701","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
           - symbol: FG2701
-            query: '{"symbol":"FG2701","periods":[15,60],"holdout":true,"sensitivity":true,"fundamentals":false}'
+            query: '{"symbol":"FG2701","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
           - symbol: AU2702
-            query: '{"symbol":"AU2702","periods":[15,60],"holdout":true,"sensitivity":true,"fundamentals":false}'
+            query: '{"symbol":"AU2702","periods":[15,60],"holdout":true,"sensitivity":true,"crossCheck":true,"fundamentals":false}'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
