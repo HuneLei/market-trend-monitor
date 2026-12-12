@@ -42,30 +42,20 @@ function validate(rows) {
 }
 
 function normalize(data) {
-  if (!Array.isArray(data)) return [];
-
-  return validate(data.map(r => {
-    const v = Array.isArray(r) ? r : [
-      r.d ?? r.datetime ?? r.date,
-      r.o ?? r.open,
-      r.h ?? r.high,
-      r.l ?? r.low,
-      r.c ?? r.close
-    ];
-
-    const time = String(v[0] ?? '');
-
-    return {
-      time,
-      ts: Date.parse(
-        time.replace(' ', 'T') + '+08:00'
-      ),
-      open: Number(v[1]),
-      high: Number(v[2]),
-      low: Number(v[3]),
-      close: Number(v[4])
-    };
-  }));
+  if (!Array.isArray(data)) throw Error('Unexpected data schema');
+  const seen=new Map(); let duplicates=0,invalid=0;
+  for(const r of data){
+    const v=Array.isArray(r)?r:[r.d??r.datetime??r.date,r.o??r.open,r.h??r.high,r.l??r.low,r.c??r.close];
+    const time=String(v[0]??'');
+    const ts=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)?Date.parse(time.replace(' ','T')+'+08:00'):NaN;
+    const [open,high,low,close]=v.slice(1,5).map(Number);
+    if(!Number.isFinite(ts)||ts>NOW||![open,high,low,close].every(x=>Number.isFinite(x)&&x>0)||high<Math.max(open,close,low)||low>Math.min(open,close)){invalid++;continue;}
+    const bar={time,ts,open,high,low,close};
+    if(seen.has(ts)){if(JSON.stringify(seen.get(ts))!==JSON.stringify(bar))throw Error('Conflicting duplicate candle '+time);duplicates++;}
+    seen.set(ts,bar);
+  }
+  if(invalid)throw Error('Invalid candles: '+invalid);
+  return {rows:[...seen.values()].sort((a,b)=>a.ts-b.ts),duplicates,invalid};
 }
 
 function ema(values, period = 20) {
@@ -346,19 +336,27 @@ function analyze(rows) {
 import fs from 'node:fs';
 const query=JSON.parse(fs.readFileSync('query.json','utf8'));
 const symbol=String(query.symbol).toUpperCase();
-if(!/^(RU|FU|SH)[0-9]{4}$/.test(symbol))throw Error('Unsupported contract');
+if(!/^[A-Z]{1,3}[0-9]{4}$/.test(symbol)||Number(symbol.slice(-2))<1||Number(symbol.slice(-2))>12)throw Error('Invalid domestic futures contract');
 if(!Array.isArray(query.periods)||!query.periods.length||query.periods.some(p=>![5,15,30,60].includes(p)))throw Error('Unsupported period');
 const results=[];
 for(const period of [...new Set(query.periods)]){
  try{
  const url=BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type='+period;
- const raw=await request(url);
- const rows=normalize(raw);
+ let raw,error;
+ for(let attempt=0;attempt<3;attempt++){try{raw=await request(url);error=null;break;}catch(e){error=e;if(attempt<2)await new Promise(r=>setTimeout(r,1000*(attempt+1)));}}
+ if(error)throw error;
+ const {rows,duplicates,invalid}=normalize(raw);
  const eligible=rows.filter(r=>r.ts+period*60000<=NOW);
- results.push({symbol,period,status:'PROVISIONAL',productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,source:url,excludedRecentBars:rows.length-eligible.length,...analyze(eligible)});
+ const report=analyze(eligible);
+ const values=ema(eligible.map(r=>r.close));
+ const chart=eligible.slice(-80).map((r,i)=>({...r,ema20:round(values[values.length-Math.min(80,eligible.length)+i])}));
+ const pivots=swings(eligible.slice(-80,-1));
+ const gaps=eligible.slice(1).filter((r,i)=>r.ts-eligible[i].ts>period*60000).length;
+ const stale=report.ageHours>72;
+ results.push({symbol,period,status:stale?'STALE_CANDIDATE':'PROVISIONAL',productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
  }catch(e){results.push({symbol,period,status:'FAILED',error:e.message});}
 }
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'0.6',query,generatedAt:new Date().toISOString(),results},null,2));
+console.log(JSON.stringify({version:'0.7',query,generatedAt:new Date().toISOString(),results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
