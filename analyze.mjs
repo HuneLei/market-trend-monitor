@@ -855,7 +855,9 @@ function reportZh(p){
  }
  lines.push('','## 综合判断','');
  const o=p.opportunity;
- lines.push('- 方向：'+({SHORT:'偏空',LONG:'偏多',NEUTRAL:'中性',UNKNOWN:'无法判断'}[o.direction]??'无法判断'),'- 交易机会评分：'+fmt(o.score)+' / 100','- 正式信号：未放行（行情验证尚未完成）');
+ const env=p.contextV4?.context;
+ if(env&&env.endsWith('_WAIT'))lines.push('- 市场环境结论：等待确认（'+env+'），不得将旧方向评分视为趋势确认。');
+ lines.push('- 旧版短期方向参考：'+({SHORT:'偏空',LONG:'偏多',NEUTRAL:'中性',UNKNOWN:'无法判断'}[o.direction]??'无法判断'),'- 旧版研究评分：'+fmt(o.score)+' / 100','- 正式信号：未放行（行情验证尚未完成）');
  const reasons={DATA_AND_CANDLE_CLOSURE_UNVERIFIED:'数据及收盘未独立验证',DATA_UNAVAILABLE_OR_STALE:'存在不可用或异常周期',MULTI_PERIOD_REQUIRED:'需要多个周期',PERIOD_TIMESTAMPS_MISMATCH:'周期时间暂未对齐',DIRECTION_NOT_ALIGNED:'方向不一致',HIGH_EMA_EXTENSION_CHASE_RISK:'价格过度偏离均线',NO_QUALIFIED_DIRECTIONAL_SIGNAL:'缺少合格方向信号',NO_STRUCTURE_STOP:'缺少结构止损',ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN:'已知价格空间不足2R或未知',QUALITY_BELOW_80:'机会评分不足80'};
  for(const b of o.blockers??[])lines.push('- '+(reasons[b]??b));
  if(p.contextV4){
@@ -916,7 +918,7 @@ function releasePeriod({suspect,stale,cross,calendar,diagnostic}){
 }
 function releaseChecklist(results,reliability){
  const checks={allRequestedPeriodsUsable:results.length>0&&results.every(r=>r.status==='PROVISIONAL'),independentOHLC:reliability.length>0&&reliability.every(q=>q.grade==='B_CORROBORATED_PROVISIONAL'),timestampVerified:results.length>0&&results.every(r=>r.timestampSemanticsVerified===true),calendarVerified:results.length>0&&results.every(r=>r.calendarVerified===true),sessionVerified:results.length>0&&results.every(r=>r.sessionVerified===true),contractIdentityVerified:results.length>0&&results.every(r=>r.contractIdentityVerified===true),productionEligible:results.length>0&&results.every(r=>r.productionEligible===true)};
- return {release:'V4.0_RESEARCH',checks,formalSignalsEnabled:false,failedChecks:Object.keys(checks).filter(k=>!checks[k]),note:'Research release only. No automated order execution or signal approval.'};
+ return {release:'V4.1_RESEARCH',checks,formalSignalsEnabled:false,failedChecks:Object.keys(checks).filter(k=>!checks[k]),note:'Research release only. No automated order execution or signal approval.'};
 }
 function selfTestRelease(){
  const q=normalizeQuery(parseQueryText('分析 sh2701 60m 15m 15m'));
@@ -1067,9 +1069,9 @@ const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-const finalReport={version:'4.0',v4Tests,contextV4,provider,providerMeta:tqMeta,tqTests,releaseTests,release:releaseChecklist(results,reliability),reportTests,reliability,reliabilityTests,sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+const finalReport={version:'4.1',v4Tests,contextV4,provider,providerMeta:tqMeta,tqTests,releaseTests,release:releaseChecklist(results,reliability),reportTests,reliability,reliabilityTests,sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
 fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
-const markdown=reportZh(finalReport)+'\n\n## V4.0 验收状态\n\n研究版；正式信号未启用。未通过的独立校验：'+finalReport.release.failedChecks.join('、')+'。\n';
+const markdown=reportZh(finalReport)+'\n\n## V4.1 验收状态\n\n研究版；正式信号未启用。未通过的独立校验：'+finalReport.release.failedChecks.join('、')+'。\n';
 fs.writeFileSync('reports/report-zh.md',markdown);
 if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,markdown);
 console.log(JSON.stringify(finalReport,null,2));
