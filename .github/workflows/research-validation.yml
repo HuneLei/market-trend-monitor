@@ -1,4 +1,4 @@
-name: V2.8 Multi-contract Research
+name: V2.9 Multi-contract Research
 on:
   workflow_dispatch:
   push:
