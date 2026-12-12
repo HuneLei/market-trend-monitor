@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {planRisk,simulateRisk,SCENARIOS} from './price-action-v47.mjs';
+const s={...SCENARIOS[0]},bar=(open,high,low,close)=>({open,high,low,close});
+const x={direction:1,signal:bar(99,101,98,100),stop:95,obstacle:140,spec:{tick:1,multiplier:10},scenario:s,verified:true};
+const p=planRisk(x),run=bars=>simulateRisk(p,bars);
+const win=run([bar(100,140,99,135)]),loss=run([bar(100,104,94,96)]),both=run([bar(100,140,94,100)]),gap=run([bar(100,105,98,102),bar(80,83,79,82)]);
+const short=planRisk({...x,direction:-1,signal:bar(101,102,99,100),stop:105,obstacle:60});
+const sh=simulateRisk(short,[bar(100,101,60,65)]);
+const cap=planRisk({...x,scenario:{...s,marginFraction:.006}});
+const tests={plan:p.status==='PLANNED',budget:p.plannedTotalRisk<=p.budget,margin:p.plannedMargin<=p.marginBudget,integerLots:Number.isInteger(p.lots)&&p.lots>0,unverified:planRisk({...x,verified:false}).reason==='DATA_GATE',missingMargin:planRisk({...x,scenario:{...s,marginRate:null}}).reason==='INVALID_SCENARIO',noRoom:planRisk({...x,obstacle:101}).reason==='NET_TARGET_ROOM_INSUFFICIENT',wrongStop:planRisk({...x,stop:101}).reason==='INVALID_STRUCTURE',smallBudget:planRisk({...x,scenario:{...s,riskFraction:.00001}}).reason==='RISK_BUDGET_LT_ONE_LOT',marginCap:cap.status==='PLANNED'&&cap.marginLots<cap.riskLots&&cap.lots===cap.marginLots,win:win.reason==='TARGET'&&win.netR>=2,loss:loss.reason==='STOP'&&Math.abs(loss.netR+1)<1e-9,both:both.reason==='BOTH_STOP_FIRST'&&both.ambiguous,gap:gap.reason==='STOP_GAP'&&gap.netR< -1&&gap.lossExceedsBudget,entryGap:run([bar(105,110,104,108)]).reason==='ENTRY_GAP_LIMIT',timeout:run([bar(100,105,99,102)]).reason==='TIMEOUT',short:sh.reason==='TARGET'&&sh.netR>=2,invalidBar:run([bar(100,99,98,100)]).reason==='INVALID_REPLAY_BARS',neverFormal:p.formalSignalsEnabled===false&&win.formalSignalsEnabled===false};
+console.log('V47_TESTS',JSON.stringify(tests));assert.ok(Object.values(tests).every(Boolean),JSON.stringify(tests));
