@@ -1,0 +1,84 @@
+name: Market Data Test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/market-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test market data
+        run: |
+          node --input-type=module <<'JS'
+          const symbols = ['RU0', 'FU0', 'SH0'];
+
+          for (const symbol of symbols) {
+            try {
+              const url =
+                'https://stock2.finance.sina.com.cn' +
+                '/futures/api/json.php/' +
+                'IndexService.getInnerFuturesMiniKLine60m' +
+                '?symbol=' + symbol;
+
+              const res = await fetch(url, {
+                headers: {
+                  'User-Agent': 'Mozilla/5.0',
+                  'Referer': 'https://finance.sina.com.cn/'
+                },
+                signal: AbortSignal.timeout(20000)
+              });
+
+              const data = await res.json();
+
+              console.log(JSON.stringify({
+                symbol,
+                status: res.status,
+                count: Array.isArray(data)
+                  ? data.length : 0
+              }));
+            } catch (e) {
+              console.log(symbol, 'FAILED', e.message);
+            }
+          }
+
+          try {
+            const now = new Date();
+            const year = now.getUTCFullYear();
+            const month = String(
+              now.getUTCMonth()
+            ).padStart(2, '0');
+
+            const url =
+              'https://datafeed.dukascopy.com/datafeed/' +
+              `XAUUSD/${year}/${month}/` +
+              'BID_candles_hour_1.bi5';
+
+            const res = await fetch(url, {
+              signal: AbortSignal.timeout(20000)
+            });
+
+            const buffer = await res.arrayBuffer();
+
+            console.log(JSON.stringify({
+              symbol: 'XAUUSD',
+              status: res.status,
+              bytes: buffer.byteLength,
+              validated: false
+            }));
+          } catch (e) {
+            console.log('XAUUSD FAILED', e.message);
+          }
+          JS
