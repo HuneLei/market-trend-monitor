@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {analyze} from './analyze.mjs';
 import {requestEquityJson} from './equity-transport.mjs';
 import {cacheConfig,archiveSnapshot} from './equity-cache.mjs';
+import {chartConfig,writePrivateCharts} from './equity-chart.mjs';
 import {fetchSina,chooseEquitySources} from './equity-sina.mjs';
 import {aggregateFive,compareAggregate,fieldDiff,calendarDiagnostic} from './equity-accuracy.mjs';
 import {marketState,patternResearch} from './price-action-v4.mjs';
@@ -151,11 +152,14 @@ export async function runEquity(input){
   const archive=cache.status!=='ENABLED'?[]:eligible?(series.get(r.period)??[]).filter(x=>x.status==='OK').map(x=>({provider:x.provider,...archiveSnapshot(cache,{symbol:q.symbol,provider:x.provider,period:r.period},x.rows,now,r.grade)})):[];
   r.cache={status:cache.status!=='ENABLED'?cache.status:eligible?'ARCHIVE_CHECKED':'SKIPPED_DATA_GATE',archive,usedForAnalysis:false};
  }
- return {version:'equity-1.4-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},auxiliary5M:!q.periods.includes(5)?results.find(x=>x.period===5)?.diagnostics??null:null,cachePolicy:{status:cache.status,mode:'LOCAL_APPEND_ONLY_ARCHIVE',usedForAnalysis:false,networkRequestReduction:false},formalSignalsEnabled:false,limitations:['Local archive requires explicit permission and private directory; disabled in CI. No cache substitution, no reduced network fetch yet.','5M aggregation and field/calendar diagnostics do not override original source gate. Limited 5M history, incomplete buckets omitted; no official calendar or auction attribution.','Unadjusted prices only; corporate actions not independently verified.','Sina identity is request-scoped, not independently echoed; never accepted alone. All available valid source pairs must pass unchanged thresholds; no majority override.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
+ const chart=writePrivateCharts(chartConfig(path.dirname(fileURLToPath(import.meta.url))),{symbol:q.symbol,results:results.filter(x=>q.periods.includes(x.period)),series,now});
+ for(const r of results.filter(x=>q.periods.includes(x.period)))r.chartStatus=chart.records.find(x=>x.period===r.period)?.status??'NOT_RENDERED';
+ return {version:'equity-1.5-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},auxiliary5M:!q.periods.includes(5)?results.find(x=>x.period===5)?.diagnostics??null:null,chartPolicy:chart,cachePolicy:{status:cache.status,mode:'LOCAL_APPEND_ONLY_ARCHIVE',usedForAnalysis:false,networkRequestReduction:false},formalSignalsEnabled:false,limitations:['Historical chart export is local-only after explicit provider license confirmation; disabled in CI. No public historical series or chart export. Only dual/triple corroborated live periods eligible.','Local archive requires explicit permission and private directory; disabled in CI. No cache substitution, no reduced network fetch yet.','5M aggregation and field/calendar diagnostics do not override original source gate. Limited 5M history, incomplete buckets omitted; no official calendar or auction attribution.','Unadjusted prices only; corporate actions not independently verified.','Sina identity is request-scoped, not independently echoed; never accepted alone. All available valid source pairs must pass unchanged thresholds; no majority override.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  await import('./test-equity-transport.mjs');
  await import('./test-equity-cache.mjs');
+ await import('./test-equity-chart.mjs');
  (await import('./test-equity-sina.mjs')).runSinaTests({compareOHLC,validateRows,sessionEnds});
  const input=process.env.EQUITY_QUERY_TEXT?.trim()||process.argv.slice(2).join(' ')||JSON.parse(fs.readFileSync('equity-query.json','utf8'));
  const r=await runEquity(input);
