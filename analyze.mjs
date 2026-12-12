@@ -134,6 +134,71 @@ function swings(rows, width = 2) {
   return { highs, lows };
 }
 
+// Candidate H1/H2/L1/L2: causal bar-by-bar pullback attempt counter.
+// Outside bars with simultaneous continuation and countertrend breaks are ambiguous and reset the count.
+function pullbackAttempts(rows,d){
+ let active=false, attempts=0, armed=false, result=null;
+ for(let i=1;i<rows.length;i++){
+  const a=rows[i-1],b=rows[i];
+  const adverse=d===1?b.low<a.low:b.high>a.high;
+  const attempt=d===1?b.high>a.high:b.low<a.low;
+  result=null;
+  if(adverse&&attempt){active=false;attempts=0;armed=false;continue;}
+  if(adverse){if(!active){active=true;attempts=0;}armed=true;continue;}
+  if(active&&armed&&attempt){attempts++;armed=false;if(attempts<=2)result=(d===1?'H':'L')+attempts+'_CANDIDATE';else {active=false;attempts=0;}}
+ }
+ return result;
+}
+function selfTestPatterns(){
+ const bars=[{high:10,low:8},{high:9,low:7},{high:10,low:7},{high:9,low:6},{high:10,low:6}];
+ const mirror=bars.map(b=>({high:20-b.low,low:20-b.high}));
+ const tests={h1:pullbackAttempts(bars.slice(0,3),1)==='H1_CANDIDATE',h2:pullbackAttempts(bars,1)==='H2_CANDIDATE',l1:pullbackAttempts(mirror.slice(0,3),-1)==='L1_CANDIDATE',l2:pullbackAttempts(mirror,-1)==='L2_CANDIDATE',outsideAmbiguous:pullbackAttempts([...bars.slice(0,2),{high:11,low:6}],1)===null};
+ if(Object.values(tests).some(v=>!v))throw Error('Pattern test failed '+JSON.stringify(tests));return tests;
+}
+// SH regular session template, calendar exceptions not verified.
+// Day session is counted in trading minutes across scheduled breaks.
+function shSlots(period){
+ const blocks=[[[540,615],[630,690],[810,900]],[[1260,1380]]];
+ const result=[];
+ for(const block of blocks){let mins=[];for(const [start,end] of block)for(let t=start+1;t<=end;t++)mins.push(t);
+ for(let i=0;i<mins.length;i+=period)result.push(mins[Math.min(i+period,mins.length)-1]);}
+ return result;
+}
+function sessionAudit(symbol,history){
+ if(!/^SH\d{4}$/.test(symbol))return {status:'UNSUPPORTED_TEMPLATE'};
+ const diagnostics={};
+ for(const [period,rows] of Object.entries(history)){
+  const expected=new Set(shSlots(Number(period)));
+  const mismatches=rows.filter(r=>{const date=new Date(r.ts+8*3600000);return date.getUTCDay()===0||date.getUTCDay()===6||!expected.has(date.getUTCHours()*60+date.getUTCMinutes());});
+  diagnostics[period]={total:rows.length,mismatchCount:mismatches.length,examples:mismatches.slice(0,6).map(r=>r.time),expectedEndMinutes:[...expected]};
+ }
+ const fine=history[15],coarse=history[60];let comparison=null;
+ if(fine&&coarse){
+ // Match by exact epoch instead of assuming wall-clock continuity through breaks.
+ const byTs=new Map(fine.map(r=>[r.ts,r]));
+ const endpoints=shSlots(60),quarter=shSlots(15);
+ let comparable=0,matched=0,closeMatched=0;const mismatches=[];
+ for(const b of coarse){
+ const dt=new Date(b.ts+8*3600000),minute=dt.getUTCHours()*60+dt.getUTCMinutes(),i=endpoints.indexOf(minute);
+ if(i<0)continue;
+ const prev=i===0||minute===1320? (minute===1320?1260:540):endpoints[i-1];
+ const parts=quarter.filter(m=>m>prev&&m<=minute).map(m=>byTs.get(b.ts+(m-minute)*60000));
+ if(!parts.length||parts.some(x=>!x))continue;
+ comparable++;
+ const a={open:parts[0].open,high:Math.max(...parts.map(x=>x.high)),low:Math.min(...parts.map(x=>x.low)),close:parts.at(-1).close};
+ if(a.close===b.close)closeMatched++;
+ if(['open','high','low','close'].every(k=>a[k]===b[k]))matched++;
+ else if(mismatches.length<5)mismatches.push({time:b.time,aggregate:a,provider:{open:b.open,high:b.high,low:b.low,close:b.close}});
+ }
+ comparison={comparable,matched,closeMatched,matchRate:comparable?round(matched/comparable):null,mismatches};
+ }
+ return {status:'DIAGNOSTIC_ONLY',source:'https://policy.mofcom.gov.cn/claw/clawContent.shtml?id=101337',calendarVerified:false,diagnostics,comparison,note:'Regular session template and end-label hypothesis only; no holiday or emergency session verification.'};
+}
+function selfTestSessions(){
+ const tests={day60:JSON.stringify(shSlots(60))===JSON.stringify([600,675,855,900,1320,1380]),day15:shSlots(15).length===23,breakExcluded:!shSlots(15).includes(630)};
+ if(Object.values(tests).some(v=>!v))throw Error('Session test failed '+JSON.stringify(tests));return tests;
+}
+
 function analyze(rows) {
   if (rows.length < 100) {
     throw new Error('Insufficient candles');
@@ -201,6 +266,8 @@ function analyze(rows) {
   if(newBreakUp||newBreakDown)patterns.push('FRESH_BREAK_CANDIDATE');
   if(Number.isFinite(h2)&&last.low<=h2&&last.close>h2&&prev.close>h2)patterns.push('BULL_RETEST_CANDIDATE');
   if(Number.isFinite(l2)&&last.high>=l2&&last.close<l2&&prev.close<l2)patterns.push('BEAR_RETEST_CANDIDATE');
+  const attempt=direction!==0?pullbackAttempts(rows.slice(-30),direction):null;
+  if(attempt)patterns.push(attempt);
   const recent = rows.slice(-20);
 
   const levels = [
@@ -245,7 +312,7 @@ function analyze(rows) {
     provisionalTrend: trend,
     trendStrength: Math.round(score),
     direction, structureBias:bias, structureConfidence:confidence, swingVotes:{highs:hv,lows:lv}, phase, patterns,
-    patternStatus:'heuristic candidates; H1/H2/L1/L2 not implemented',
+    patternStatus:'heuristic candidates; pullback attempts are approximate, not textbook confirmation',
 
     supportCandidates: supports,
     resistanceCandidates: resistances,
@@ -260,7 +327,7 @@ function analyze(rows) {
 
 
 // V2.1: distinguish bar label from assumed availability; no claim of verified calendar.
-function availability(r){return r.lastOHLC.ts+r.period*60000;}
+function availability(r){return r.lastOHLC.ts+(r.researchEndLabel?0:r.period*60000);}
 function alignedAvailability(rows){
  if(!rows.length)return false;
  const newest=Math.max(...rows.map(availability));
@@ -316,7 +383,7 @@ function assessOpportunity(results) {
   const bodyRatio=range>0?d*(bar.close-bar.open)/range:0;
   const closePosition=range>0?(d===1?(bar.close-bar.low)/range:(bar.high-bar.close)/range):0;
   const candleQuality=d!==0&&bodyRatio>=.6&&closePosition>=.75;
-  const pattern=d===1?(trigger.newBreakUp||trigger.patterns.includes('BULL_RETEST_CANDIDATE')):d===-1?(trigger.newBreakDown||trigger.patterns.includes('BEAR_RETEST_CANDIDATE')):false;
+  const pattern=d===1?(trigger.newBreakUp||trigger.patterns.some(p=>['BULL_RETEST_CANDIDATE','H1_CANDIDATE','H2_CANDIDATE'].includes(p))):d===-1?(trigger.newBreakDown||trigger.patterns.some(p=>['BEAR_RETEST_CANDIDATE','L1_CANDIDATE','L2_CANDIDATE'].includes(p))):false;
   const breakdown={
     alignment:aligned?25:0,
     structure:d!==0&&trigger.structureBias===d?round(trigger.structureConfidence*.2):0,
@@ -366,11 +433,11 @@ function backtest(history,options={}){
   const reject=x=>rejects[x]=(rejects[x]??0)+1;
   let i=100;
   while(i<rows.length-1){
-    const decision=rows[i].ts+gap;
+    const decision=rows[i].ts;
     // latest potentially available bar under the conservative start-label assumption.
     const snapshots=periods.map(period=>{
-      const available=history[period].filter(r=>r.ts+period*60000<=decision);
-      return available.length>=100?{...analyze(available),period,status:'PROVISIONAL'}:null;
+      const available=history[period].filter(r=>r.ts<=decision);
+      return available.length>=100?{...analyze(available),period,status:'PROVISIONAL',researchEndLabel:true}:null;
     });
     if(snapshots.some(x=>!x)){i++;continue;}
     evaluated++;
@@ -403,7 +470,7 @@ function backtest(history,options={}){
   }
   const wins=trades.filter(t=>t.netR>0).length, losses=trades.filter(t=>t.netR<0).length;
   const grossWin=trades.reduce((s,t)=>s+Math.max(0,t.netR),0),grossLoss=trades.reduce((s,t)=>s+Math.max(0,-t.netR),0);
-  return {status:'RESEARCH_ONLY',periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only bypass of live data-verification gate; all other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
+  return {status:'RESEARCH_ONLY',periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only end-label hypothesis; live closure assumptions and verification gate unchanged; other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
 }
 function selfTestReplay(){
   const b={open:100,high:120,low:90,close:110};
@@ -480,7 +547,8 @@ const newsTests=selfTestNews();
 const fundamentals=await fundamentalEvidence(symbol,query.fundamentals===true);
 const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
+const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'2.1',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,aggregation,opportunity,replay,fundamentals,results},null,2));
+console.log(JSON.stringify({version:'2.2',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,sessions,aggregation,opportunity,replay,fundamentals,results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
