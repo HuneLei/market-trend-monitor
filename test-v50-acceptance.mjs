@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {EVIDENCE,summarizeEvidence,finalDecision} from './v50-final-acceptance.mjs';
+const e=EVIDENCE.at(-1),screens=Array.from({length:10},()=>({eligibleForPromotion:false,freshTemporalValidated:false,passedBothHistoricalScreens:false}));
+const p={version:'V4.9',referenceRun:48977929076,eligibleForPromotion:false,received:12,expected:12,coverage:Array.from({length:12},()=>({periods:Array.from({length:5},()=>({status:'OK'}))})),screens,passedBothCount:0};
+const good=summarizeEvidence(e,p);
+assert.equal(good.status,'EVIDENCE_READ');assert.equal(good.passed,60);
+for(const bad of [{...p,received:13},{...p,expected:11},{...p,version:'V4.8'},{...p,eligibleForPromotion:true},{...p,screens:[]},{...p,passedBothCount:1},{...p,coverage:[]},{...p,referenceRun:1},{...p,screens:screens.map((x,i)=>i?x:{...x,freshTemporalValidated:true})}])assert.equal(summarizeEvidence(e,bad).status,'EVIDENCE_INVALID');
+const all=EVIDENCE.map(x=>({...x,status:'EVIDENCE_READ'}));
+const pass=finalDecision(all,true);assert.equal(pass.engineeringStatus,'RESEARCH_DELIVERY_ACCEPTED_WITH_LIMITATIONS');assert.equal(pass.productionEngineVersion,'4.1');assert.equal(pass.formalSignalsEnabled,false);assert.equal(pass.eligibleForPromotion,false);assert.equal(pass.freshTemporalValidated,false);
+assert.equal(finalDecision(all,false).engineeringStatus,'INCOMPLETE_ACCEPTANCE');assert.equal(finalDecision(all.slice(1),true).engineeringStatus,'INCOMPLETE_ACCEPTANCE');
+console.log('V50_TESTS 18 assertions passed');
