@@ -259,6 +259,41 @@ function analyze(rows) {
 }
 
 
+// V2.1: distinguish bar label from assumed availability; no claim of verified calendar.
+function availability(r){return r.lastOHLC.ts+r.period*60000;}
+function alignedAvailability(rows){
+ if(!rows.length)return false;
+ const newest=Math.max(...rows.map(availability));
+ return rows.every(r=>newest-availability(r)<r.period*60000);
+}
+function compareAggregation(history){
+ const fine=history[15],coarse=history[60];
+ if(!fine||!coarse)return {status:'NOT_APPLICABLE'};
+ const index=new Map(fine.map(r=>[r.ts,r]));
+ const modes={};
+ for(const mode of ['END_LABEL','START_LABEL']){
+  let comparable=0,matched=0,closeMatched=0;const examples=[];
+  for(const bar of coarse){
+   const start=mode==='END_LABEL'?bar.ts-45*60000:bar.ts;
+   const parts=[0,1,2,3].map(i=>index.get(start+i*15*60000));
+   if(parts.some(x=>!x))continue;
+   comparable++;
+   const aggregate={open:parts[0].open,high:Math.max(...parts.map(x=>x.high)),low:Math.min(...parts.map(x=>x.low)),close:parts[3].close};
+   if(aggregate.close===bar.close)closeMatched++;
+   if(['open','high','low','close'].every(k=>aggregate[k]===bar[k]))matched++;
+   else if(examples.length<3)examples.push({time:bar.time,aggregate,provider:{open:bar.open,high:bar.high,low:bar.low,close:bar.close}});
+  }
+  modes[mode]={comparable,matched,closeMatched,matchRate:comparable?round(matched/comparable):null,mismatchExamples:examples};
+ }
+ return {status:'DIAGNOSTIC_ONLY',modes,note:'Only exact contiguous four-bar windows compared; excludes split sessions and cannot independently establish timestamp semantics or exchange calendar.'};
+}
+function selfTestAlignment(){
+ const r=(period,ts)=>({period,lastOHLC:{ts}});
+ const tests={alignedEndAvailability:alignedAvailability([r(60,0),r(15,45*60000)]),staleSmallPeriodRejected:!alignedAvailability([r(60,60*60000),r(15,45*60000)]),staleLargePeriodRejected:!alignedAvailability([r(60,0),r(15,105*60000)]),emptyRejected:!alignedAvailability([])};
+ if(Object.values(tests).some(v=>!v))throw Error('Alignment test failed '+JSON.stringify(tests));
+ return tests;
+}
+
 function assessOpportunity(results) {
   const valid=results.filter(r=>r.status==='PROVISIONAL').sort((a,b)=>b.period-a.period);
   const main=valid[0], trigger=valid.at(-1);
@@ -266,7 +301,7 @@ function assessOpportunity(results) {
   const d=main.direction;
   const multi=valid.length>1;
   const aligned=multi&&d!==0&&valid.every(r=>r.direction===d);
-  const timeAligned=valid.every(r=>Math.abs(r.lastOHLC.ts-main.lastOHLC.ts)<=main.period*60000);
+  const timeAligned=alignedAvailability(valid);
   const dataVerified=valid.every(r=>r.productionEligible===true&&r.timestampSemanticsVerified===true&&r.sessionVerified===true&&r.calendarVerified===true&&r.contractIdentityVerified===true);
   const extension=Math.max(...valid.map(r=>Math.abs(r.distanceFromEMA_ATR)));
   const highExtension=extension>=2.5;
@@ -325,7 +360,7 @@ function backtest(history,options={}){
   const periods=Object.keys(history).map(Number).sort((a,b)=>b-a);
   if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
   const p=periods.at(-1), rows=history[p], gap=p*60000;
-  const maxHold=20, trades=[], rejects={}; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
+  const maxHold=20, trades=[], rejects={}, scoreHistogram={}, gatePassCounts={}, exclusiveRejects={}; let maxScore=null, eligibleBeforeScore=0; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
   const costR=options.costR??0.1; // sensitivity assumption, not broker fee estimate
   if(!Number.isFinite(costR)||costR<0||costR>1)throw Error('Invalid backtest costR');
   const reject=x=>rejects[x]=(rejects[x]??0)+1;
@@ -340,7 +375,12 @@ function backtest(history,options={}){
     if(snapshots.some(x=>!x)){i++;continue;}
     evaluated++;
     const opp=assessOpportunity(snapshots);
+    const score=opp.score;
+    if(Number.isFinite(score)){const bucket=Math.floor(score/10)*10;scoreHistogram[bucket]=(scoreHistogram[bucket]??0)+1;maxScore=maxScore===null?score:Math.max(maxScore,score);}
     const gates=opp.blockers.filter(x=>x!=='DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
+    if(!gates.some(g=>g!=='QUALITY_BELOW_80'))eligibleBeforeScore++;
+    for(const gate of ['PERIOD_TIMESTAMPS_MISMATCH','DIRECTION_NOT_ALIGNED','HIGH_EMA_EXTENSION_CHASE_RISK','NO_QUALIFIED_DIRECTIONAL_SIGNAL','NO_STRUCTURE_STOP','ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN','QUALITY_BELOW_80'])if(!gates.includes(gate))gatePassCounts[gate]=(gatePassCounts[gate]??0)+1;
+    if(gates.length===1)exclusiveRejects[gates[0]]=(exclusiveRejects[gates[0]]??0)+1;
     if(gates.length){for(const g of gates)reject(g);i++;continue;}
     signals++;
     // Allow a full extra trigger interval so entry cannot precede decision
@@ -363,7 +403,7 @@ function backtest(history,options={}){
   }
   const wins=trades.filter(t=>t.netR>0).length, losses=trades.filter(t=>t.netR<0).length;
   const grossWin=trades.reduce((s,t)=>s+Math.max(0,t.netR),0),grossLoss=trades.reduce((s,t)=>s+Math.max(0,-t.netR),0);
-  return {status:'RESEARCH_ONLY',periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only bypass of live data-verification gate; all other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
+  return {status:'RESEARCH_ONLY',periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only bypass of live data-verification gate; all other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
 }
 function selfTestReplay(){
   const b={open:100,high:120,low:90,close:110};
@@ -437,8 +477,10 @@ const opportunity=assessOpportunity(results);
 const replayTests=selfTestReplay();
 const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR});
 const newsTests=selfTestNews();
-const fundamentals=await fundamentalEvidence(symbol,query.fundamentals);
+const fundamentals=await fundamentalEvidence(symbol,query.fundamentals===true);
+const alignmentTests=selfTestAlignment();
+const aggregation=compareAggregation(history);
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'2.0',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,opportunity,replay,fundamentals,results},null,2));
+console.log(JSON.stringify({version:'2.1',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,aggregation,opportunity,replay,fundamentals,results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
