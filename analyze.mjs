@@ -167,116 +167,40 @@ function analyze(rows) {
   const l1 = lows.at(-2)?.price;
   const l2 = lows.at(-1)?.price;
 
-  const hh = h2 > h1;
-  const hl = l2 > l1;
-  const lh = h2 < h1;
-  const ll = l2 < l1;
-
-  const bullStructure = hh && hl;
-  const bearStructure = lh && ll;
-
-  // ATR buffer reduces tiny false breaks.
-  const buffer = atr14 * 0.1;
-
-  const breakUp =
-    Number.isFinite(h2) &&
-    last.close > h2 + buffer;
-
-  const breakDown =
-    Number.isFinite(l2) &&
-    last.close < l2 - buffer;
-
-  const newBreakUp =
-    breakUp && prev.close <= h2 + buffer;
-
-  const newBreakDown =
-    breakDown && prev.close >= l2 - buffer;
-
-  let event = 'NONE';
-
-  if (breakUp) {
-    event = bearStructure
-      ? 'CHOCH_UP_CANDIDATE'
-      : 'BOS_UP_CANDIDATE';
-  }
-
-  if (breakDown) {
-    event = bullStructure
-      ? 'CHOCH_DOWN_CANDIDATE'
-      : 'BOS_DOWN_CANDIDATE';
-  }
-
-  let trend = '震荡或结构不明确';
-  let direction = 0;
-
-  if (breakDown && bullStructure) {
-    trend = '上涨趋势疑似反转';
-    direction = -1;
-
-  } else if (breakUp && bearStructure) {
-    trend = '下跌趋势疑似反转';
-    direction = 1;
-
-  } else if (
-    breakDown && lh &&
-    distance < 0 && slope < 0
-  ) {
-    trend = '下跌趋势';
-    direction = -1;
-
-  } else if (
-    breakUp && hl &&
-    distance > 0 && slope > 0
-  ) {
-    trend = '上涨趋势';
-    direction = 1;
-
-  } else if (bullStructure) {
-    trend = distance > 0 && slope > 0
-      ? '上涨趋势'
-      : '上涨趋势中的回调';
-
-    direction = 1;
-
-  } else if (bearStructure) {
-    trend = distance < 0 && slope < 0
-      ? '下跌趋势'
-      : '下跌趋势中的反弹';
-
-    direction = -1;
-  }
-
-  // Heuristic score, not probability.
-  const clamp = (v, max) =>
-    Math.max(0, Math.min(max, v));
-
-  let score = 0;
-
-  if (direction !== 0) {
-    const alignedStructure = direction > 0
-      ? bullStructure : bearStructure;
-
-    const alignedBreak = direction > 0
-      ? breakUp : breakDown;
-
-    score += alignedStructure ? 25 : 0;
-    score += alignedBreak ? 25 : 0;
-
-    score += clamp(
-      direction * slope * 20, 20
-    );
-
-    score += clamp(
-      direction * distance * 10, 20
-    );
-
-    score += clamp(
-      direction *
-      (last.close - last.open) /
-      atr14 * 10, 10
-    );
-  }
-
+  const relation=(a,b,up,down,equal)=>!Number.isFinite(a)||!Number.isFinite(b)?'UNKNOWN':a>b?up:a<b?down:equal;
+  const highRelation=relation(h2,h1,'HH','LH','EH');
+  const lowRelation=relation(l2,l1,'HL','LL','EL');
+  const votes=(points)=>{let up=0,down=0,equal=0;const p=points.slice(-5);for(let i=1;i<p.length;i++){const d=p[i].price-p[i-1].price;if(d>0)up++;else if(d<0)down++;else equal++;}return {up,down,equal};};
+  const hv=votes(highs),lv=votes(lows);
+  const up=hv.up+lv.up,down=hv.down+lv.down,total=up+down+hv.equal+lv.equal;
+  const bias=up>down?1:down>up?-1:0;
+  const confidence=total?Math.round(100*Math.max(up,down)/total):0;
+  const bullStructure=bias===1&&confidence>=60&&hv.up>0&&lv.up>0;
+  const bearStructure=bias===-1&&confidence>=60&&hv.down>0&&lv.down>0;
+  const buffer=atr14*.1;
+  const breakUp=Number.isFinite(h2)&&last.close>h2+buffer;
+  const breakDown=Number.isFinite(l2)&&last.close<l2-buffer;
+  const newBreakUp=breakUp&&prev.close<=h2+buffer;
+  const newBreakDown=breakDown&&prev.close>=l2-buffer;
+  const event=breakUp?(bearStructure?'CHOCH_UP_CANDIDATE':'BOS_UP_CANDIDATE'):breakDown?(bullStructure?'CHOCH_DOWN_CANDIDATE':'BOS_DOWN_CANDIDATE'):'NONE';
+  const clamp=(v,max)=>Math.max(0,Math.min(v,max));
+  const direction=slope>0&&distance>0?1:slope<0&&distance<0?-1:0;
+  const score=direction?Math.round(clamp(direction*slope*25,30)+clamp(direction*distance*10,25)+clamp(direction*(last.close-last.open)/atr14*15,15)+(bias===direction?20:0)+((direction===1?breakUp:breakDown)?10:0)):0;
+  let trend='震荡或方向不明确';
+  if(bullStructure&&breakDown)trend='上涨疑似反转向下';
+  else if(bearStructure&&breakUp)trend='下跌疑似反转向上';
+  else if(bullStructure&&direction!==1)trend='上涨回调';
+  else if(bearStructure&&direction!==-1)trend='下跌反弹';
+  else if(direction===1)trend=score>=70?'强势上涨':'普通上涨';
+  else if(direction===-1)trend=score>=70?'强势下跌':'普通下跌';
+  const extension=Math.abs(distance);
+  const phase=extension>=2.5?'高偏离阶段（非顶部底部确认）':extension>=1?'趋势扩展阶段':'均线附近阶段';
+  const patterns=[];
+  if(last.high<prev.high&&last.low>prev.low)patterns.push('INSIDE_BAR');
+  if(last.high>prev.high&&last.low<prev.low)patterns.push('OUTSIDE_BAR');
+  if(newBreakUp||newBreakDown)patterns.push('FRESH_BREAK_CANDIDATE');
+  if(Number.isFinite(h2)&&last.low<=h2&&last.close>h2&&prev.close>h2)patterns.push('BULL_RETEST_CANDIDATE');
+  if(Number.isFinite(l2)&&last.high>=l2&&last.close<l2&&prev.close<l2)patterns.push('BEAR_RETEST_CANDIDATE');
   const recent = rows.slice(-20);
 
   const levels = [
@@ -308,8 +232,8 @@ function analyze(rows) {
     distanceFromEMA_ATR: round(distance),
 
     structure: {
-      high: hh ? 'HH' : lh ? 'LH' : 'UNKNOWN',
-      low: hl ? 'HL' : ll ? 'LL' : 'UNKNOWN',
+      high: highRelation,
+      low: lowRelation,
       confirmedHigh: h2 ?? null,
       confirmedLow: l2 ?? null
     },
@@ -320,6 +244,8 @@ function analyze(rows) {
 
     provisionalTrend: trend,
     trendStrength: Math.round(score),
+    direction, structureBias:bias, structureConfidence:confidence, swingVotes:{highs:hv,lows:lv}, phase, patterns,
+    patternStatus:'heuristic candidates; H1/H2/L1/L2 not implemented',
 
     supportCandidates: supports,
     resistanceCandidates: resistances,
@@ -357,6 +283,6 @@ for(const period of [...new Set(query.periods)]){
  }catch(e){results.push({symbol,period,status:'FAILED',error:e.message});}
 }
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'0.7',query,generatedAt:new Date().toISOString(),results},null,2));
+console.log(JSON.stringify({version:'0.8',query,generatedAt:new Date().toISOString(),results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
