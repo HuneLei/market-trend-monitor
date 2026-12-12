@@ -1,0 +1,63 @@
+name: V4.2 contract history diagnostics
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v42-data-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: v42-data-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        symbol: [CF2705, FG2701, MA2701, OI2705, RM2705, SR2705, TA2705, PF2705, AP2705, RU2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python contract_history.py
+      - run: python -m py_compile research-collect.py
+      - run: node --check v42-data-audit.mjs
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: node v42-data-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v42-${{ matrix.symbol }}
+          path: v42-results/
+          retention-days: 30
+          if-no-files-found: warn
+  summarize:
+    needs: audit
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v42-*
+          path: v42-artifacts
+      - run: node summarize-v42-data.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v42-summary
+          path: v42-summary/
+          retention-days: 30
