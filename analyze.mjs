@@ -650,7 +650,7 @@ function backtest(history,options={}){
     signals++;
     // Allow a full extra trigger interval so entry cannot precede decision
     // under either start- or end-label interpretation.
-    let j=i+1;while(j<rows.length&&rows[j].ts-gap<decision)j++;
+    let j=i+1;while(j<rows.length&&(rows[j].startTs??rows[j].ts-gap)<decision)j++;
     if(j>=rows.length){pending++;break;}
     const d=opp.direction==='LONG'?1:-1;
     const {entry,stop}=executionEntry(rows[j].open,opp.plan.stopReference,d,execution),risk=d*(entry-stop);
@@ -843,7 +843,7 @@ function diagnoseSources(primary,secondary,period){
 function reportZh(p){
  const fmt=v=>v===null||v===undefined?'—':String(v);
  const tableCell=v=>fmt(v).replace(/\|/g,'／').replace(/[\r\n]/g,' ');
- const grade={C_UNVERIFIED:'C 未完成独立验证',D_QUARANTINED:'D 存在隔离异常',D_CALENDAR_SUSPECT:'D 交易时段异常',D_PRIMARY_FAILED:'D 主源失败',D_SOURCE_CONFLICT:'D 最新价格冲突',D_SECONDARY_SCALE:'D 备用源价格量级异常',B_CORROBORATED_PROVISIONAL:'B 暂定交叉一致'};
+ const grade={C_TQ_PRIMARY:'C 天勤主源，未独立验证',C_UNVERIFIED:'C 未完成独立验证',D_QUARANTINED:'D 存在隔离异常',D_CALENDAR_SUSPECT:'D 交易时段异常',D_PRIMARY_FAILED:'D 主源失败',D_SOURCE_CONFLICT:'D 最新价格冲突',D_SECONDARY_SCALE:'D 备用源价格量级异常',B_CORROBORATED_PROVISIONAL:'B 暂定交叉一致'};
  const lines=['# '+p.query.symbol+' 多周期价格行为分析','', '生成时间（北京时间）：'+new Date(Date.parse(p.generatedAt)+8*3600000).toISOString().slice(0,19).replace('T',' '),'','**仅供研究，非正式交易信号。**','', '## 行情及趋势','', '| 周期 | 状态 | 最近K线时间 | 收盘 | EMA20 | 趋势 | 强度 | 数据评级 |','|---|---|---|---:|---:|---|---:|---|'];
  for(const r of p.results){
   const q=p.reliability.find(x=>x.period===r.period);
@@ -865,7 +865,7 @@ function reportZh(p){
   if(q.diagnostic?.shiftCandidate!==null&&q.diagnostic?.shiftCandidate!==undefined)lines.push('  - 可能存在标签偏移 '+q.diagnostic.shiftCandidate+' 分钟，仅诊断，不修正数据。');
   if(q.primaryError)lines.push('  - 主源错误：'+tableCell(q.primaryError));
  }
- lines.push('','## 历史研究','',p.replay.status==='DISABLED'?'快速查询未运行回测。':'原版模拟交易 '+fmt(p.replay.closedTrades)+' 笔；净收益 '+fmt(p.replay.totalNetR)+'R。样本不足以证明盈利能力。','','来源：新浪财经；东方财富仅作候选交叉验证。交易日历及时间戳尚非完全独立验证。');
+ lines.push('','## 历史研究','',p.replay.status==='DISABLED'?'快速查询未运行回测。':'原版模拟交易 '+fmt(p.replay.closedTrades)+' 笔；净收益 '+fmt(p.replay.totalNetR)+'R。样本不足以证明盈利能力。','',p.provider==='TQSDK'?'来源：天勤量化主行情；新浪仅作辅助诊断。起始时间保留，分析时间使用会话推算的结束时间；独立交易时段验证尚未完成。':'来源：新浪财经；东方财富仅作候选交叉验证。交易日历及时间戳尚非完全独立验证。');
  return lines.join('\n');
 }
 function selfTestReport(){
@@ -907,7 +907,7 @@ function releasePeriod({suspect,stale,cross,calendar,diagnostic}){
 }
 function releaseChecklist(results,reliability){
  const checks={allRequestedPeriodsUsable:results.length>0&&results.every(r=>r.status==='PROVISIONAL'),independentOHLC:reliability.length>0&&reliability.every(q=>q.grade==='B_CORROBORATED_PROVISIONAL'),timestampVerified:results.length>0&&results.every(r=>r.timestampSemanticsVerified===true),calendarVerified:results.length>0&&results.every(r=>r.calendarVerified===true),sessionVerified:results.length>0&&results.every(r=>r.sessionVerified===true),contractIdentityVerified:results.length>0&&results.every(r=>r.contractIdentityVerified===true),productionEligible:results.length>0&&results.every(r=>r.productionEligible===true)};
- return {release:'V3.0_RESEARCH',checks,formalSignalsEnabled:false,failedChecks:Object.keys(checks).filter(k=>!checks[k]),note:'Research release only. No automated order execution or signal approval.'};
+ return {release:'V3.2_RESEARCH',checks,formalSignalsEnabled:false,failedChecks:Object.keys(checks).filter(k=>!checks[k]),note:'Research release only. No automated order execution or signal approval.'};
 }
 function selfTestRelease(){
  const q=normalizeQuery(parseQueryText('分析 sh2701 60m 15m 15m'));
@@ -921,18 +921,85 @@ function selfTestRelease(){
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import os from 'node:os';
+import {spawnSync} from 'node:child_process';
+// V3.2: read-only TqSdk adapter. Collector output is temporary and never printed verbatim.
+function collectTq(query){
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tq-market-'));
+ const filename=path.join(dir,'market.json');
+ try{
+  const child=spawnSync(process.env.TQ_PYTHON||'python',['tq_collect.py'],{env:{...process.env,TQ_QUERY_JSON:JSON.stringify({symbol:query.symbol,periods:query.periods}),TQ_RESULT_PATH:filename},stdio:'ignore',timeout:180000});
+  if(child.error||child.status!==0||!fs.existsSync(filename))return {stage:'COLLECTOR_FAILED',error:child.error?.code==='ETIMEDOUT'?'TIMEOUT':'COLLECTOR_EXIT'};
+  const data=JSON.parse(fs.readFileSync(filename,'utf8'));
+  if(data.symbol!==query.symbol)return {stage:'COLLECTOR_FAILED',error:'SYMBOL_MISMATCH'};
+  return data;
+ }catch{return {stage:'COLLECTOR_FAILED',error:'INVALID_COLLECTOR_RESULT'};}finally{fs.rmSync(dir,{recursive:true,force:true});}
+}
+function tqRows(periodData,period){
+ if(periodData?.status!=='OK')throw Error(periodData?.error||'TQ_PERIOD_UNAVAILABLE');
+ const rows=periodData.rows;
+ if(!Array.isArray(rows)||rows.length<100||rows.length!==periodData.count)throw Error('TQ_INSUFFICIENT_HISTORY');
+ for(let i=0;i<rows.length;i++){
+  const r=rows[i];
+  if(!Number.isSafeInteger(r.ts)||!Number.isSafeInteger(r.startTs)||r.endTs!==r.ts||r.ts<=r.startTs||r.ts>NOW||r.ts-r.startTs>period*60000||Date.parse(r.time.replace(' ','T')+'+08:00')!==r.ts||Date.parse(r.startTime.replace(' ','T')+'+08:00')!==r.startTs||![r.open,r.high,r.low,r.close].every(v=>Number.isFinite(v)&&v>0)||r.high<Math.max(r.open,r.close,r.low)||r.low>Math.min(r.open,r.close)||i>0&&(r.id!==rows[i-1].id+1||r.startTs<rows[i-1].ts))throw Error('TQ_ROW_VALIDATION_FAILED');
+ }
+ return rows;
+}
+async function sinaDiagnostic(symbol,period,primary){
+ const url=BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type='+period;
+ try{
+  const raw=await request(url);
+  const n=normalize(raw,{quarantineFutureTail:true});
+  const secondary=n.rows.filter(r=>r.ts+period*60000<=NOW);
+  if(!secondary.length)return {status:'UNAVAILABLE',source:url,error:'NO_ELIGIBLE_ROWS'};
+  const cross=compareSources(primary,secondary),diagnostic=diagnoseSources(primary,secondary,period);
+  return {status:n.quarantined.length?'QUARANTINED':diagnostic.scaleAnomalyCount?'SCALE_ANOMALY':'CANDIDATE',source:url,quarantined:n.quarantined,cross,diagnostic};
+ }catch(e){return {status:'UNAVAILABLE',source:url,error:e.message};}
+}
+function selfTestTq(){
+ const a=Date.parse('2026-12-11T23:00:00+08:00');
+ const bars=Array.from({length:100},(_,i)=>{const startTs=a-(100-i)*900000,ts=startTs+900000;return {id:i,startTs,ts,endTs:ts,startTime:new Date(startTs+8*3600000).toISOString().slice(0,19).replace('T',' '),time:new Date(ts+8*3600000).toISOString().slice(0,19).replace('T',' '),open:10,high:12,low:9,close:11};});
+ const input={status:'OK',count:100,rows:bars};
+ const reject=p=>{try{tqRows(p,15);return false;}catch{return true;}};
+ const tests={closedRows:tqRows(input,15).length===100,failedPeriod:reject({...input,status:'FAILED'}),badEnd:reject({...input,rows:[...bars.slice(0,-1),{...bars.at(-1),ts:NOW+1000}]}),badId:reject({...input,rows:[...bars.slice(0,-1),{...bars.at(-1),id:200}]}),sameCloseAlignment:alignedAvailability([{period:15,researchEndLabel:true,lastOHLC:bars.at(-1)},{period:60,researchEndLabel:true,lastOHLC:bars.at(-1)}])};
+ if(Object.values(tests).some(v=>!v))throw Error('TQ adapter tests failed');return tests;
+}
+
 export {analyze};
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
 
 const query=normalizeQuery(process.env.MARKET_QUERY_TEXT?.trim()?parseQueryText(process.env.MARKET_QUERY_TEXT):process.argv.length>2?parseQueryText(process.argv.slice(2).join(' ')):process.env.MARKET_QUERY_JSON?JSON.parse(process.env.MARKET_QUERY_JSON):JSON.parse(fs.readFileSync('query.json','utf8')));
 const symbol=query.symbol;
 const releaseTests=selfTestRelease();
+const provider=process.env.MARKET_PROVIDER==='SINA'?'SINA':'TQSDK';
+const tqTests=selfTestTq();
+const tq=provider==='TQSDK'?collectTq(query):null;
+const {periods:tqPrivatePeriods,...tqMeta}=tq??{};
 const results=[];
 const history={};
 const reliability=[];
 const reliabilityTests=selfTestReliability();
 const reportTests=selfTestReport();
 for(const period of [...new Set(query.periods)]){
+ if(provider==='TQSDK'){
+  const data=tqPrivatePeriods?.find(x=>x.period===period);
+  const {rows:privateRows,...metadata}=data??{};
+  try{
+   if(tq.stage!=='COMPLETE'||!tq.contract)throw Error(tq.error||'TQ_COLLECTION_INCOMPLETE');
+   const eligible=tqRows(data,period),report=analyze(eligible);
+   const secondary=query.crossCheck?await sinaDiagnostic(symbol,period,eligible):{status:'DISABLED'};
+   const {cross,diagnostic,...secondaryInfo}=secondary;
+   const credibleConflict=secondary.status==='CANDIDATE'&&cross?.latestSameTime&&!cross.latestCloseMatch;
+   const status=credibleConflict?'SOURCE_CONFLICT':'PROVISIONAL';
+   const grade=credibleConflict?'D_SOURCE_CONFLICT':secondary.status==='CANDIDATE'&&cross?.overlap>=20&&cross.matchRate===1&&cross.latestSameTime?'B_CORROBORATED_PROVISIONAL':'C_TQ_PRIMARY';
+   reliability.push({period,grade,primary:'TQSDK',providerPeriod:metadata,secondary:secondaryInfo,cross,diagnostic,calendar:{status:'PROVIDER_REFERENCE',missingCount:data.missingCount,unexpectedCount:0,latestMatches:true,expectedLatest:data.latestExpectedEnd}});
+   if(status==='PROVISIONAL')history[period]=eligible;
+   const values=ema(eligible.map(r=>r.close));
+   const chart=eligible.slice(-80).map((r,i)=>({...r,ema20:round(values[values.length-Math.min(80,eligible.length)+i])}));
+   results.push({symbol,period,status,researchEndLabel:true,productionEligible:false,timestampSemanticsVerified:true,sessionVerified:false,calendarVerified:false,contractIdentityVerified:true,source:'TQSDK:'+tq.contract.code,quality:{closureRule:'Provider start plus session-derived end; last bar requires grace and matching quote; no independent session verification',...metadata},excludedRecentBars:data.excluded,...report,chart,pivots:swings(eligible.slice(-80,-1))});
+  }catch(e){reliability.push({period,grade:'D_PRIMARY_FAILED',primary:'TQSDK',primaryError:e.message,providerPeriod:metadata});results.push({symbol,period,status:'FAILED',error:e.message});}
+  continue;
+ }
  try{
  const url=BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type='+period;
  let raw,error;
@@ -959,6 +1026,7 @@ for(const period of [...new Set(query.periods)]){
  }catch(e){const secondary=query.crossCheck===true?await eastmoneyCandidate(symbol,period):{status:'DISABLED'};const {rows:secondaryRows,...secondaryInfo}=secondary;reliability.push({period,grade:'D_PRIMARY_FAILED',primaryError:e.message,secondary:secondaryInfo,secondaryCount:secondaryRows?.length??0,note:'Backup diagnostic only; not substituted into research or live analysis'});results.push({symbol,period,status:'FAILED',error:e.message});}
 }
 const execution=executionSettings(symbol,query);
+if(tq?.contract&&Number.isFinite(tq.contract.tick)&&tq.contract.tick>0&&Number.isFinite(tq.contract.multiplier)&&tq.contract.multiplier>0){execution.spec={tick:tq.contract.tick,multiplier:tq.contract.multiplier};execution.specSource='TQSDK_CONTRACT_METADATA';}
 const executionTests=selfTestExecution();
 const sensitivityTests=selfTestSensitivity();
 const selfTests=selfTestOpportunity();
@@ -984,13 +1052,13 @@ const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-const finalReport={version:'3.0',releaseTests,release:releaseChecklist(results,reliability),reportTests,reliability,reliabilityTests,sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+const finalReport={version:'3.2',provider,providerMeta:tqMeta,tqTests,releaseTests,release:releaseChecklist(results,reliability),reportTests,reliability,reliabilityTests,sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
 fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
-const markdown=reportZh(finalReport)+'\n\n## V3.0 验收状态\n\n研究版；正式信号未启用。未通过的独立校验：'+finalReport.release.failedChecks.join('、')+'。\n';
+const markdown=reportZh(finalReport)+'\n\n## V3.2 验收状态\n\n研究版；正式信号未启用。未通过的独立校验：'+finalReport.release.failedChecks.join('、')+'。\n';
 fs.writeFileSync('reports/report-zh.md',markdown);
 if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,markdown);
 console.log(JSON.stringify(finalReport,null,2));
 console.log('MARKET_REPORT_END');
-if(results.every(r=>r.status!=='PROVISIONAL'))process.exitCode=1;
+if(results.some(r=>r.status!=='PROVISIONAL'))process.exitCode=1;
 
 }
