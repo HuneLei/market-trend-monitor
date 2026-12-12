@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {cacheConfig,cacheAge,mergeArchive,archiveSnapshot} from './equity-cache.mjs';
+let n=0;const check=x=>{assert.ok(x);n++;};const eq=(a,b)=>{assert.equal(a,b);n++;};
+const M=60000,H=3600000,now=Date.parse('2026-12-12T12:00:00+08:00'),start=now-6*H;
+const rows=Array.from({length:200},(_,i)=>({ts:start+i*M,open:10,high:12,low:9,close:11}));
+const first=rows.slice(0,150),next=rows.slice(40),id={symbol:'SH601179',provider:'TENCENT',period:5},gate='DUAL_SOURCE_CORROBORATED';
+eq(cacheConfig(process.cwd(),{}).status,'DISABLED_OPT_IN_REQUIRED');
+eq(cacheConfig(process.cwd(),{CI:'true',EQUITY_CACHE_LICENSE_CONFIRMED:'1'}).status,'DISABLED_CI');
+eq(cacheConfig(process.cwd(),{GITHUB_ACTIONS:'true'}).status,'DISABLED_CI');
+eq(cacheAge(null,now).state,'EMPTY');
+eq(cacheAge({verifiedAt:now-H,rows:first},now).state,'RECENT_ARCHIVE_ONLY');
+eq(cacheAge({verifiedAt:now-25*H,rows:first},now).state,'STALE');
+eq(cacheAge({verifiedAt:now+1,rows:first},now).state,'INVALID_CLOCK');
+eq(mergeArchive(null,first,now).status,'SEEDED');
+const m=mergeArchive(first,next,now);check(m.status==='APPENDED'&&m.added===50&&m.overlap===110&&m.rows.length===200);
+eq(mergeArchive(first,first,now).status,'UNCHANGED');
+eq(mergeArchive(next,first,now).status,'REJECTED_TIME_REGRESSION');
+eq(mergeArchive(first,next.map((r,i)=>i===0?{...r,close:10.5}:r),now).status,'QUARANTINED_REVISION');
+eq(mergeArchive(first,next.filter((_,i)=>i!==20),now).status,'QUARANTINED_MISSING_OVERLAP');
+eq(mergeArchive(first,next.slice(102),now).status,'REJECTED_SHORT_SNAPSHOT');
+const noOverlap=next.map(r=>({...r,ts:r.ts+4*H}));
+eq(mergeArchive(first,noOverlap,now+5*H).status,'RESEED_REQUIRED_NO_OVERLAP');
+const shortOverlap=Array.from({length:150},(_,i)=>({...rows[0],ts:start+(140+i)*M}));
+eq(mergeArchive(first,shortOverlap,now).status,'RESEED_REQUIRED_SHORT_OVERLAP');
+eq(mergeArchive(null,first,now+5*24*H).status,'REJECTED_STALE_SNAPSHOT');
+assert.throws(()=>mergeArchive(null,[...first,first.at(-1)],now));n++;
+assert.throws(()=>mergeArchive(null,first.map((r,i)=>i===149?{...r,ts:now}:r),now));n++;
+if(process.platform!=='win32'){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'equity-cache-test-'));
+ try{
+  const dir=path.join(root,'private'),repo=path.join(root,'repo');fs.mkdirSync(dir,{mode:0o700});fs.mkdirSync(repo,{mode:0o700});
+  const env={EQUITY_PRIVATE_CACHE_DIR:dir,EQUITY_CACHE_LICENSE_CONFIRMED:'1'},cfg=cacheConfig(repo,env);
+  eq(cfg.status,'ENABLED');
+  eq(cacheConfig(repo,{...env,EQUITY_PRIVATE_CACHE_DIR:repo}).status,'DISABLED_REPOSITORY_PATH');
+  eq(cacheConfig(repo,{...env,EQUITY_PRIVATE_CACHE_DIR:'relative'}).status,'DISABLED_PATH_NOT_ABSOLUTE');
+  fs.chmodSync(dir,0o755);eq(cacheConfig(repo,env).status,'DISABLED_PRIVATE_DIRECTORY_REQUIRED');fs.chmodSync(dir,0o700);
+  eq(archiveSnapshot(cfg,id,first,now,'SINGLE_SOURCE').status,'SKIPPED_UNCORROBORATED');
+  eq(fs.readdirSync(dir).length,0);
+  const a=archiveSnapshot(cfg,id,first,now,gate);check(a.status==='SEEDED'&&!a.usedForAnalysis&&a.count===150);
+  const file=path.join(dir,'SH601179-TENCENT-5-v1.json');eq(fs.statSync(file).mode&0o777,0o600);
+  eq(archiveSnapshot(cfg,id,next,now+M,gate).added,50);
+  const saved=fs.readFileSync(file,'utf8');eq(archiveSnapshot(cfg,id,next.map((r,i)=>i===0?{...r,close:10.5}:r),now+2*M,gate).status,'QUARANTINED_REVISION');
+  eq(fs.readFileSync(file,'utf8'),saved);
+  eq(archiveSnapshot(cfg,id,next,now+3*M,gate).status,'QUARANTINED_PREVIOUS_CONFLICT');
+  const id2={...id,provider:'EASTMONEY'};eq(archiveSnapshot(cfg,id2,first,now,gate).status,'SEEDED');
+  const file2=path.join(dir,'SH601179-EASTMONEY-5-v1.json');fs.writeFileSync(file2,'broken');
+  eq(archiveSnapshot(cfg,id2,next,now+M,gate).status,'QUARANTINED_CORRUPT_CACHE');
+  eq(fs.readFileSync(file2,'utf8'),'broken');
+  const id3={...id,period:'D'},file3=path.join(dir,'SH601179-TENCENT-D-v1.json');fs.writeFileSync(file3+'.lock','',{mode:0o600});
+  eq(archiveSnapshot(cfg,id3,first,now,gate).status,'CACHE_LOCKED');
+  eq(fs.existsSync(file3),false);
+  check(!JSON.stringify(a).includes('"open"')&&!JSON.stringify(a).includes(dir));
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+}
+console.log('EQUITY_V14_TESTS '+n+'/'+n+' passed');
