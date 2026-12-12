@@ -835,14 +835,15 @@ function diagnoseSources(primary,secondary,period){
  };
  const offsets=[...new Set([0,-period,period,-2*period,2*period,-60,60])].map(summarize);
  const zero=offsets[0];
+ const scaleAnomalies=sample.filter(a=>{const b=map.get(a.ts);return b&&(b.close/a.close>10||b.close/a.close<.1);});
  const best=offsets.filter(x=>x.overlap>=30).sort((a,b)=>b.matchRate-a.matchRate||b.overlap-a.overlap||Math.abs(a.offsetMinutes)-Math.abs(b.offsetMinutes))[0]??null;
  const examples=sample.filter(a=>{const b=map.get(a.ts);return b&&['open','high','low','close'].some(k=>Math.abs(a[k]-b[k])>=1e-7);}).slice(-5).map(a=>({time:a.time,primary:a,secondary:map.get(a.ts)}));
- return {status:'DIAGNOSTIC_ONLY',offsets,zero,best,shiftCandidate:best&&best.offsetMinutes!==0&&best.matchRate>=.8&&best.matchRate-zero.matchRate>=.3?best.offsetMinutes:null,latest:{primary:primary.at(-1)??null,secondary:secondary.at(-1)??null},examples,note:'Offset compares secondary time = primary time + offset; diagnostic only; no timestamp or price rewriting. Different aggregation or provider errors may remain.'};
+ return {status:'DIAGNOSTIC_ONLY',offsets,zero,best,scaleAnomalyCount:scaleAnomalies.length,shiftCandidate:best&&best.offsetMinutes!==0&&best.matchRate>=.8&&best.matchRate-zero.matchRate>=.3?best.offsetMinutes:null,latest:{primary:primary.at(-1)??null,secondary:secondary.at(-1)??null},examples,note:'Offset compares secondary time = primary time + offset; diagnostic only; no timestamp or price rewriting. Different aggregation or provider errors may remain.'};
 }
 function reportZh(p){
  const fmt=v=>v===null||v===undefined?'—':String(v);
  const tableCell=v=>fmt(v).replace(/\|/g,'／').replace(/[\r\n]/g,' ');
- const grade={C_UNVERIFIED:'C 未完成独立验证',D_QUARANTINED:'D 存在隔离异常',D_CALENDAR_SUSPECT:'D 交易时段异常',D_PRIMARY_FAILED:'D 主源失败',D_SOURCE_CONFLICT:'D 最新价格冲突',B_CORROBORATED_PROVISIONAL:'B 暂定交叉一致'};
+ const grade={C_UNVERIFIED:'C 未完成独立验证',D_QUARANTINED:'D 存在隔离异常',D_CALENDAR_SUSPECT:'D 交易时段异常',D_PRIMARY_FAILED:'D 主源失败',D_SOURCE_CONFLICT:'D 最新价格冲突',D_SECONDARY_SCALE:'D 备用源价格量级异常',B_CORROBORATED_PROVISIONAL:'B 暂定交叉一致'};
  const lines=['# '+p.query.symbol+' 多周期价格行为分析','', '生成时间（北京时间）：'+new Date(Date.parse(p.generatedAt)+8*3600000).toISOString().slice(0,19).replace('T',' '),'','**仅供研究，非正式交易信号。**','', '## 行情及趋势','', '| 周期 | 状态 | 最近K线时间 | 收盘 | EMA20 | 趋势 | 强度 | 数据评级 |','|---|---|---|---:|---:|---|---:|---|'];
  for(const r of p.results){
   const q=p.reliability.find(x=>x.period===r.period);
@@ -860,6 +861,7 @@ function reportZh(p){
  lines.push('','## 数据差异诊断','');
  for(const q of p.reliability){
   lines.push('- '+q.period+'M：'+(grade[q.grade]??q.grade)+'；缺失 '+fmt(q.calendar?.missingCount)+'，异常时段 '+fmt(q.calendar?.unexpectedCount)+'；备用源 '+fmt(q.secondary?.status)+'；OHLC匹配 '+fmt(q.cross?.matched)+'/'+fmt(q.cross?.overlap)+'。');
+  if(q.diagnostic?.scaleAnomalyCount)lines.push('  - 备用源价格量级异常 '+q.diagnostic.scaleAnomalyCount+' 根，不用于可信度确认。');
   if(q.diagnostic?.shiftCandidate!==null&&q.diagnostic?.shiftCandidate!==undefined)lines.push('  - 可能存在标签偏移 '+q.diagnostic.shiftCandidate+' 分钟，仅诊断，不修正数据。');
   if(q.primaryError)lines.push('  - 主源错误：'+tableCell(q.primaryError));
  }
@@ -871,7 +873,7 @@ function selfTestReport(){
  const b=a.map(x=>({...x,ts:x.ts+900000}));
  const d=diagnoseSources(a,b,15);
  const md=reportZh({query:{symbol:'SH2701'},generatedAt:'2026-01-01T00:00:00Z',results:[{period:15,status:'SUSPECT_CALENDAR',lastOHLC:{close:999},lastTime:'sample'}],reliability:[],opportunity:{direction:'UNKNOWN',score:null,blockers:['DATA_UNAVAILABLE_OR_STALE']},replay:{status:'DISABLED'}});
- const tests={shiftDetected:d.shiftCandidate===15,exactField:d.best?.fieldMatches.close===40,noShiftOnExact:diagnoseSources(a,a,15).shiftCandidate===null,suspectPriceHidden:!md.includes('999'),reportChinese:md.includes('正式信号：未放行'),quickNoReplay:md.includes('快速查询未运行回测')};
+ const tests={shiftDetected:d.shiftCandidate===15,exactField:d.best?.fieldMatches.close===40,noShiftOnExact:diagnoseSources(a,a,15).shiftCandidate===null,scaleAnomaly:diagnoseSources(a,a.map(x=>({...x,close:x.close*100})),15).scaleAnomalyCount===40,suspectPriceHidden:!md.includes('999'),reportChinese:md.includes('正式信号：未放行'),quickNoReplay:md.includes('快速查询未运行回测')};
  if(Object.values(tests).some(v=>!v))throw Error('Report tests failed '+JSON.stringify(tests));return tests;
 }
 
@@ -903,7 +905,7 @@ for(const period of [...new Set(query.periods)]){
  const {rows:secondaryRows,...secondaryInfo}=secondary;
  const cross=secondaryRows?compareSources(eligible,secondaryRows):null;
  const diagnostic=secondaryRows?diagnoseSources(eligible,secondaryRows,period):null;
- reliability.push({period,calendar,secondary:secondaryInfo,cross,diagnostic,quarantined,grade:quarantined.length?'D_QUARANTINED':suspect?'D_CALENDAR_SUSPECT':cross?.latestSameTime&&!cross.latestCloseMatch?'D_SOURCE_CONFLICT':cross&&cross.overlap>=20&&cross.matchRate===1&&cross.latestSameTime&&calendar.missingCount===0&&calendar.unexpectedCount===0?'B_CORROBORATED_PROVISIONAL':'C_UNVERIFIED'});
+ reliability.push({period,calendar,secondary:secondaryInfo,cross,diagnostic,quarantined,grade:quarantined.length?'D_QUARANTINED':suspect?'D_CALENDAR_SUSPECT':diagnostic?.scaleAnomalyCount?'D_SECONDARY_SCALE':cross?.latestSameTime&&!cross.latestCloseMatch?'D_SOURCE_CONFLICT':cross&&cross.overlap>=20&&cross.matchRate===1&&cross.latestSameTime&&calendar.missingCount===0&&calendar.unexpectedCount===0?'B_CORROBORATED_PROVISIONAL':'C_UNVERIFIED'});
  const values=ema(eligible.map(r=>r.close));
  const chart=eligible.slice(-80).map((r,i)=>({...r,ema20:round(values[values.length-Math.min(80,eligible.length)+i])}));
  const pivots=swings(eligible.slice(-80,-1));
