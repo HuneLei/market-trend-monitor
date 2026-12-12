@@ -1,1 +1,171 @@
+name: Market Data Test V0.2
 
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/market-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Market data validation
+        run: |
+          node --input-type=module <<'JS'
+
+          const base =
+            'https://stock2.finance.sina.com.cn/futures/api/';
+
+          const headers = {
+            'User-Agent': 'Mozilla/5.0',
+            'Referer': 'https://finance.sina.com.cn/'
+          };
+
+          function ema(values, period = 20) {
+            if (values.length < period) return null;
+            const k = 2 / (period + 1);
+            let result = values.slice(0, period)
+              .reduce((a, b) => a + b, 0) / period;
+
+            for (const v of values.slice(period)) {
+              result = v * k + result * (1 - k);
+            }
+            return Number(result.toFixed(4));
+          }
+
+          function normalize(data) {
+            if (!Array.isArray(data)) return [];
+
+            const rows = data.map(r => {
+              const v = Array.isArray(r)
+                ? r
+                : [r.d ?? r.datetime ?? r.date,
+                   r.o ?? r.open,
+                   r.h ?? r.high,
+                   r.l ?? r.low,
+                   r.c ?? r.close];
+
+              return {
+                time: String(v[0] ?? ''),
+                open: Number(v[1]),
+                high: Number(v[2]),
+                low: Number(v[3]),
+                close: Number(v[4])
+              };
+            });
+
+            return rows.filter(r =>
+              r.time &&
+              [r.open, r.high, r.low, r.close]
+                .every(v => Number.isFinite(v) && v > 0) &&
+              r.high >= Math.max(r.open, r.close, r.low) &&
+              r.low <= Math.min(r.open, r.close)
+            ).sort((a, b) => a.time.localeCompare(b.time));
+          }
+
+          async function probe(symbol, url) {
+            try {
+              const res = await fetch(url, {
+                headers,
+                signal: AbortSignal.timeout(20000)
+              });
+
+              const raw = await res.text();
+
+              if (!res.ok) {
+                throw new Error('HTTP ' + res.status);
+              }
+
+              let data;
+              try {
+                data = JSON.parse(raw);
+              } catch {
+                const start = raw.indexOf('[');
+                const end = raw.lastIndexOf(']');
+                if (start < 0 || end < start) {
+                  throw new Error('No JSON array');
+                }
+                data = JSON.parse(raw.slice(start, end + 1));
+              }
+
+              const rows = normalize(data);
+              const unique = [...new Map(
+                rows.map(r => [r.time, r])
+              ).values()];
+
+              const closes = unique.map(r => r.close);
+
+              console.log(JSON.stringify({
+                symbol,
+                source: url,
+                status: res.status,
+                rawCount: Array.isArray(data)
+                  ? data.length : 0,
+                validCount: unique.length,
+                firstTime: unique[0]?.time,
+                lastTime: unique.at(-1)?.time,
+                provisionalEMA20: ema(closes),
+                timestampSemanticsVerified: false,
+                mainContractVerified: false,
+                statusResult: unique.length >= 100
+                  ? 'SAMPLE_OK'
+                  : 'INSUFFICIENT'
+              }));
+
+            } catch (e) {
+              console.log(JSON.stringify({
+                symbol,
+                source: url,
+                statusResult: 'FAILED',
+                error: e.message
+              }));
+            }
+          }
+
+          const tasks = [];
+
+          for (const symbol of [
+            'RU0', 'FU0', 'SH0',
+            'SH701', 'SH705',
+            'SH2701', 'SH2705'
+          ]) {
+            tasks.push([
+              symbol,
+              base + 'json.php/' +
+              'IndexService.getInnerFuturesMiniKLine60m' +
+              '?symbol=' + symbol
+            ]);
+
+            tasks.push([
+              symbol,
+              base + 'json.php/' +
+              'InnerFuturesNewService.getFewMinLine' +
+              '?symbol=' + symbol + '&type=60'
+            ]);
+          }
+
+          tasks.push([
+            'XAUUSD-candidate',
+            base + 'json.php/' +
+            'GlobalFuturesService.getGlobalFuturesMinLine' +
+            '?symbol=XAU&type=60'
+          ]);
+
+          for (const [symbol, url] of tasks) {
+            await probe(symbol, url);
+            await new Promise(r => setTimeout(r, 500));
+          }
+
+          console.log('MARKET_TEST_V02_FINISHED');
+
+          JS
