@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from importlib.metadata import version
 from pathlib import Path
 from tqsdk import TqApi,TqAuth
+from contract_history import contract_window,isolate_history,test_window
 
 TZ=timezone(timedelta(hours=8))
 EXCHANGES={"SHFE","INE","DCE","CZCE","CFFEX","GFEX"}
@@ -47,16 +48,23 @@ def test():
     s=slots(fri,session,60)
     x=lambda t:ms(datetime.fromisoformat(t+"+08:00"))
     return {"alMidnight":s[x("2026-12-12T00:00:00")]==x("2026-12-12T01:00:00"),"dayPartial":s[x("2026-12-11T11:00:00")]==x("2026-12-11T11:30:00"),"noNight":x("2026-12-12T00:00:00") not in slots(fri,session,60,False),"fridayMonday":next_weekday(fri).weekday()==0,"czceMapping":match_codes(["CZCE.MA701","SHFE.ma2701"],"MA2701")==["CZCE.MA701","SHFE.ma2701"],"exchangeMapping":match_codes(["SHFE.al2705","SHFE.al2704"],"AL2705")==["SHFE.al2705"]}
-def collect(df,p,session,calendar,quote_ms,quote_price,as_of):
+def collect(df,p,session,calendar,quote_ms,quote_price,as_of,window,code):
     records=[]
     for r in df.itertuples(index=False):
         if not math.isfinite(float(r.datetime)) or r.datetime<=0: continue
+        if hasattr(r,"symbol") and r.symbol!=code: raise ValueError("ROW_SYMBOL_MISMATCH")
+        if hasattr(r,"duration") and r.duration!=p*60: raise ValueError("ROW_DURATION_MISMATCH")
         t=int(r.datetime)//1000000
         prices=[float(getattr(r,k)) for k in ("open","high","low","close")]
         if not all(math.isfinite(v) and v>0 for v in prices) or prices[1]<max(prices) or prices[2]>min(prices): raise ValueError("OHLC_INVALID")
         records.append(dict(id=int(r.id),startTs=t,startTime=label(t),open=prices[0],high=prices[1],low=prices[2],close=prices[3]))
     now=as_of
-    if len(records)<100 or any(b["startTs"]<=a["startTs"] or b["id"]!=a["id"]+1 for a,b in zip(records,records[1:])): raise ValueError("HISTORY_SEQUENCE_INVALID")
+    raw_count=len(records)
+    records,identity=isolate_history(records,*window)
+    identity["rawCount"]=raw_count
+    identity["firstRetained"]=label(identity["firstRetainedTs"])
+    identity["lastRetained"]=label(identity["lastRetainedTs"])
+    if len(records)<100: return {"period":p,"status":"FAILED","error":"INSUFFICIENT_CONTRACT_HISTORY","count":len(records),"historyIdentity":identity}
     if any(r["startTs"]>int(time.time()*1000) for r in records): raise ValueError("FUTURE_TIMESTAMP")
     records=[r for r in records if r["startTs"]<=now]
     expected={}
@@ -68,7 +76,7 @@ def collect(df,p,session,calendar,quote_ms,quote_price,as_of):
     if len(records)<100: raise ValueError("INSUFFICIENT_SNAPSHOT_HISTORY")
     first=records[0]["startTs"]
     unexpected=[r["startTime"] for r in records if r["startTs"] not in expected]
-    if unexpected: return {"period":p,"status":"FAILED","error":"SESSION_BUCKET_MISMATCH","unexpectedCount":len(unexpected),"examples":unexpected[-5:]}
+    if unexpected: return {"period":p,"status":"FAILED","error":"SESSION_BUCKET_MISMATCH","unexpectedCount":len(unexpected),"examples":unexpected[-5:],"historyIdentity":identity}
     closed=[]
     for i,r in enumerate(records):
         end=expected[r["startTs"]]
@@ -87,7 +95,7 @@ def collect(df,p,session,calendar,quote_ms,quote_price,as_of):
     missing=sorted(set(expected_closed)-{r["startTs"] for r in closed})
     # Missing recent bars must not silently masquerade as a current signal. Sparse older history is disclosed.
     recent_missing=[k for k in missing if k>=closed[-1]["startTs"]-7*86400000]
-    return {"period":p,"status":"OK" if closed[-1]["ts"]==latest and not recent_missing else "FAILED","error":None if closed[-1]["ts"]==latest and not recent_missing else "RECENT_COMPLETENESS_UNVERIFIED","count":len(closed),"excluded":len(records)-len(closed),"lastStart":closed[-1]["startTime"],"lastEnd":closed[-1]["time"],"latestExpectedEnd":label(latest) if latest else None,"missingCount":len(missing),"recentMissingCount":len(recent_missing),"missingExamples":[label(k) for k in missing[-5:]],"lastProviderIncluded":len(closed)==len(records),"rows":closed}
+    return {"period":p,"status":"OK" if closed[-1]["ts"]==latest and not recent_missing else "FAILED","error":None if closed[-1]["ts"]==latest and not recent_missing else "RECENT_COMPLETENESS_UNVERIFIED","count":len(closed),"historyIdentity":identity,"excluded":len(records)-len(closed),"lastStart":closed[-1]["startTime"],"lastEnd":closed[-1]["time"],"latestExpectedEnd":label(latest) if latest else None,"missingCount":len(missing),"recentMissingCount":len(recent_missing),"missingExamples":[label(k) for k in missing[-5:]],"lastProviderIncluded":len(closed)==len(records),"rows":closed}
 
 def aggregate_check(native,minute_rows,expected_minutes,tick):
     """Compare only full trading-minute windows; no filling or rewriting."""
@@ -132,7 +140,7 @@ def aggregation_test():
 
 def main():
     query=json.loads(os.environ["TQ_QUERY_JSON"])
-    out={"provider":"TqSdk","symbol":query["symbol"],"stage":"START","periods":[],"tests":{**test(),**aggregation_test()}}
+    out={"provider":"TqSdk","symbol":query["symbol"],"stage":"START","periods":[],"tests":{**test(),**aggregation_test(),**test_window()}}
     api=None
     try:
         if not all(out["tests"].values()): raise ValueError("SELF_TEST_FAILED")
@@ -156,6 +164,8 @@ def main():
         today=datetime.now(TZ).date()
         cal=api.get_trading_calendar(today-timedelta(days=730),today+timedelta(days=10))
         calendar={r.date.date():bool(r.trading) for r in cal.itertuples(index=False)}
+        window=contract_window(int(q.delivery_year),int(q.delivery_month),min(calendar))
+        out["historyWindow"]={"lower":label(window[0]),"upperExclusive":label(window[1]),"listingDateVerified":False}
         out["stage"]="DATA"
         as_of=int(time.time()*1000)
         out["snapshotAt"]=label(as_of)
@@ -165,9 +175,9 @@ def main():
         try:
             one=api.get_kline_serial(code,60,data_length=8000)
             qms=ms(datetime.fromisoformat(q.datetime).replace(tzinfo=TZ))
-            md=collect(one,1,session,calendar,qms,float(q.last_price),as_of)
+            md=collect(one,1,session,calendar,qms,float(q.last_price),as_of,window,code)
             minute_rows=md.get("rows",[]) if md.get("status")=="OK" else []
-            out["minuteValidation"]={"status":md.get("status"),"error":md.get("error"),"count":len(minute_rows)}
+            out["minuteValidation"]={"status":md.get("status"),"error":md.get("error"),"count":len(minute_rows),"historyIdentity":md.get("historyIdentity")}
         except Exception as e:
             out["minuteValidation"]={"status":"FAILED","error":type(e).__name__}
         for p in query["periods"]:
