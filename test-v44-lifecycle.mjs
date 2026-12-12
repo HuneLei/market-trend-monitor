@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import {TrendLifecycle} from './price-action-v44.mjs';
+const snap=(d=1,extra={})=>({direction:d,structureBias:d,structureConfidence:90,atr14:2,emaSlopeATR:.4*d,distanceFromEMA_ATR:.8*d,structure:{confirmedLow:95,confirmedHigh:105},...extra});
+const market=(d=1,state)=>({state:state??(d===1?'BULL_CHANNEL':'BEAR_CHANNEL'),efficiency:.5});
+function runner(){const m=new TrendLifecycle({tick:.1});let i=0;return (c,r=snap(),s=market())=>m.step({ts:++i*60000,close:c,high:c+.5,low:c-.5},r,s);}
+const a=runner(),forming=a(100),early=a(101),advance=[102,103,104,105].map(c=>a(c)).at(-1);
+const ratchet=a(106,snap(1,{structure:{confirmedLow:102,confirmedHigh:107}}));
+const keep=a(106,snap(1,{structure:{confirmedLow:98,confirmedHigh:108}}));
+const pb=a(104,snap(-1,{structureBias:1}),market(1,'BULL_PULLBACK'));
+const fail1=a(101,snap(-1),market(-1));
+const fail2=a(100,snap(-1),market(-1));
+const bear=a(99,snap(-1),market(-1));
+const b=runner();b(100);b(101);const ext=b(106,snap(1,{distanceFromEMA_ATR:3}));const exhaust=b(103,snap(1,{distanceFromEMA_ATR:1}));
+const c=runner();c(100);c(101);let mature;for(let i=0;i<20;i++)mature=c(102+i*.3);
+const d=runner();d(100);d(101);const range1=d(101,snap(0),market(0,'RANGE'));const range2=d(101,snap(0),market(0,'RANGE'));const range3=d(101,snap(0),market(0,'RANGE'));
+const e=runner();e(100,snap(-1),market(-1));const down=e(99,snap(-1),market(-1));const downDev=[98,97,96,95].map(x=>e(x,snap(-1),market(-1))).at(-1);
+const g=runner();g(100);g(101);const bad=g(102,snap(1,{atr14:0}));
+const h=runner();h(100);h(101);const pending=h(94);const recovered=h(100);
+const seq=[100,101,102,103,104,105];const replay=xs=>{const x=runner();return xs.map(v=>x(v));};
+const tests={forming:forming.phase==='FORMING'&&forming.continuationDirection===0,early:early.phase==='EARLY'&&early.direction===1,developing:advance.phase==='DEVELOPING',ratchet:ratchet.structuralLevel===102,noWiden:keep.structuralLevel===102,pullback:pb.phase==='PULLBACK'&&pb.continuationDirection===0,firstFailure:fail1.phase==='FAILURE_PENDING',secondFailure:fail2.phase==='STRUCTURE_FAILED'&&fail2.episodeId===null,reversalNeedsFreshConfirmation:bear.phase==='EARLY'&&bear.direction===-1,extension:ext.phase==='EXTENDED'&&ext.continuationDirection===0,exhaustionRisk:exhaust.phase==='EXHAUSTION_RISK',mature:mature.phase==='MATURE',rangeHysteresis:range1.phase==='TRANSITION'&&range2.phase==='TRANSITION'&&range3.phase==='RANGE'&&range3.episodeId===null,bearSymmetry:down.direction===-1&&downDev.phase==='DEVELOPING',invalidContext:bad.phase==='UNCONFIRMED'&&bad.episodeId===null,recoveryAfterSingleBreak:pending.phase==='FAILURE_PENDING'&&recovered.phase!=='STRUCTURE_FAILED',prefixInvariant:JSON.stringify(replay(seq).slice(0,4))===JSON.stringify(replay(seq.slice(0,4))),noFormalSignal:replay(seq).every(x=>x.formalSignalsEnabled===false),unorderedRejected:(()=>{const m=new TrendLifecycle();const bar={ts:1,close:100,high:101,low:99};m.step(bar,snap(),market());try{m.step(bar,snap(),market());return false;}catch{return true;}})()};
+console.log('V44_TESTS',JSON.stringify(tests));assert.ok(Object.values(tests).every(Boolean),JSON.stringify(tests));
