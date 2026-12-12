@@ -47,6 +47,39 @@ def test():
     s=slots(fri,session,60)
     x=lambda t:ms(datetime.fromisoformat(t+"+08:00"))
     return {"alMidnight":s[x("2026-12-12T00:00:00")]==x("2026-12-12T01:00:00"),"dayPartial":s[x("2026-12-11T11:00:00")]==x("2026-12-11T11:30:00"),"noNight":x("2026-12-12T00:00:00") not in slots(fri,session,60,False),"fridayMonday":next_weekday(fri).weekday()==0,"czceMapping":match_codes(["CZCE.MA701","SHFE.ma2701"],"MA2701")==["CZCE.MA701","SHFE.ma2701"],"exchangeMapping":match_codes(["SHFE.al2705","SHFE.al2704"],"AL2705")==["SHFE.al2705"]}
+def calendar_evidence(records, expected, calendar):
+    # Calendar membership is not proof of historical contract identity or historical session validity.
+    lo=min(calendar) if calendar else None
+    hi=max(calendar) if calendar else None
+    outside=[]; inside=[]; nontrade=[]
+    for r in records:
+        t=r["startTs"]
+        if t in expected: continue
+        day=dt(t).date()
+        # After-midnight trading may belong to a preceding natural-day session.
+        if lo is None or day<lo or day>hi:
+            outside.append(t)
+        else:
+            inside.append(t)
+            if not calendar.get(day,False) and not calendar.get(day-timedelta(days=1),False):
+                nontrade.append(t)
+    return {"calendarStart":str(lo) if lo else None,"calendarEnd":str(hi) if hi else None,
+            "outsideCalendar":len(outside),"insideCalendarUnexpected":len(inside),
+            "insideNonTradingNaturalAndPrevious":len(nontrade),
+            "oldestRecord":label(records[0]["startTs"]) if records else None,
+            "newestRecord":label(records[-1]["startTs"]) if records else None,
+            "outsideFirst":label(min(outside)) if outside else None,
+            "outsideLast":label(max(outside)) if outside else None,
+            "insideFirst":label(min(inside)) if inside else None,
+            "insideLast":label(max(inside)) if inside else None,
+            "identityVerified":False,"historicalSessionVerified":False}
+def calendar_evidence_test():
+    d=datetime(2026,12,11).date()
+    x=lambda s:ms(datetime.fromisoformat(s+"+08:00"))
+    a,b,c=x("2017-05-12T09:00:00"),x("2026-12-11T09:00:00"),x("2026-12-11T08:00:00")
+    e=calendar_evidence([{"startTs":t} for t in sorted([a,b,c])],{b:b+60000},{d:True})
+    return {"calendarOutsideSeparate":e["outsideCalendar"]==1 and e["insideCalendarUnexpected"]==1,
+            "calendarNoFalseIdentity":not e["identityVerified"] and not e["historicalSessionVerified"]}
 def collect(df,p,session,calendar,quote_ms,quote_price,as_of):
     records=[]
     for r in df.itertuples(index=False):
@@ -68,7 +101,7 @@ def collect(df,p,session,calendar,quote_ms,quote_price,as_of):
     if len(records)<100: raise ValueError("INSUFFICIENT_SNAPSHOT_HISTORY")
     first=records[0]["startTs"]
     unexpected=[r["startTime"] for r in records if r["startTs"] not in expected]
-    if unexpected: return {"period":p,"status":"FAILED","error":"SESSION_BUCKET_MISMATCH","unexpectedCount":len(unexpected),"examples":unexpected[-5:]}
+    if unexpected: return {"period":p,"status":"FAILED","error":"SESSION_BUCKET_MISMATCH","unexpectedCount":len(unexpected),"examples":unexpected[-5:],"calendarEvidence":calendar_evidence(records,expected,calendar)}
     closed=[]
     for i,r in enumerate(records):
         end=expected[r["startTs"]]
@@ -97,6 +130,7 @@ def aggregate_check(native,minute_rows,expected_minutes,tick):
     latest=minute_rows[-1]["ts"]
     counts={"comparable":0,"matched":0,"closeMatched":0,"incomplete":0,"mismatch":0}
     examples=[]
+    mismatch_fields={k:0 for k in ("open","high","low","close")}
     last_status="OUTSIDE_COVERAGE"
     for bar in native:
         start,end=bar["startTs"],bar["ts"]
@@ -111,12 +145,13 @@ def aggregate_check(native,minute_rows,expected_minutes,tick):
         same={k:abs(agg[k]-bar[k])<=max(1e-8,tick*1e-6) for k in agg}
         counts["comparable"]+=1
         counts["closeMatched"]+=int(same["close"])
+        for k,v in same.items(): mismatch_fields[k]+=int(not v)
         ok=all(same.values())
         counts["matched"]+=int(ok)
         counts["mismatch"]+=int(not ok)
         if not ok and len(examples)<4: examples.append({"time":bar["time"],"fields":[k for k,v in same.items() if not v]})
         if bar is native[-1]: last_status="MATCH" if ok else "MISMATCH"
-    return {"status":"CHECKED" if counts["comparable"] else "NO_COMPLETE_WINDOWS",**counts,"latest":last_status,"matchRate":round(counts["matched"]/counts["comparable"],4) if counts["comparable"] else None,"examples":examples,"note":"Same-provider 1M aggregation; not independent exchange verification."}
+    return {"status":"CHECKED" if counts["comparable"] else "NO_COMPLETE_WINDOWS",**counts,"fieldMismatches":mismatch_fields,"firstMinute":label(earliest),"lastMinuteEnd":label(latest),"latest":last_status,"matchRate":round(counts["matched"]/counts["comparable"],4) if counts["comparable"] else None,"examples":examples,"note":"Same-provider 1M aggregation; not independent exchange verification."}
 
 def expected_minute_slots(calendar,session):
     return {t for day,is_trade in calendar.items() if is_trade for t in slots(day,session,1,calendar.get(next_weekday(day),False))}
@@ -132,7 +167,7 @@ def aggregation_test():
 
 def main():
     query=json.loads(os.environ["TQ_QUERY_JSON"])
-    out={"provider":"TqSdk","symbol":query["symbol"],"stage":"START","periods":[],"tests":{**test(),**aggregation_test()}}
+    out={"provider":"TqSdk","symbol":query["symbol"],"stage":"START","periods":[],"tests":{**test(),**aggregation_test(),**calendar_evidence_test()}}
     api=None
     try:
         if not all(out["tests"].values()): raise ValueError("SELF_TEST_FAILED")
@@ -156,6 +191,7 @@ def main():
         today=datetime.now(TZ).date()
         cal=api.get_trading_calendar(today-timedelta(days=730),today+timedelta(days=10))
         calendar={r.date.date():bool(r.trading) for r in cal.itertuples(index=False)}
+        out["calendarRange"]={"start":str(min(calendar)) if calendar else None,"end":str(max(calendar)) if calendar else None,"days":len(calendar)}
         out["stage"]="DATA"
         as_of=int(time.time()*1000)
         out["snapshotAt"]=label(as_of)
