@@ -1,4 +1,4 @@
-name: Market Data Test V0.3
+name: Market Data Test V0.4
 
 on:
   workflow_dispatch:
@@ -19,21 +19,32 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Market Trend Engine V0.3
+      - name: Market Trend Engine V0.4
+        env:
+          ITICK_TOKEN: ${{ secrets.ITICK_TOKEN }}
         run: |
           node --input-type=module <<'JS'
+
+          const NOW = Date.now();
+          const HOUR = 3600000;
+
+          const BASE =
+            'https://stock2.finance.sina.com.cn' +
+            '/futures/api/json.php/';
 
           const headers = {
             'User-Agent': 'Mozilla/5.0',
             'Referer': 'https://finance.sina.com.cn/'
           };
 
-          const now = Date.now();
-          const HOUR = 3600000;
+          const round = v =>
+            Number.isFinite(v)
+              ? Number(v.toFixed(4))
+              : null;
 
-          async function request(url) {
+          async function request(url, extra = {}) {
             const res = await fetch(url, {
-              headers,
+              headers: { ...headers, ...extra },
               signal: AbortSignal.timeout(20000)
             });
 
@@ -44,10 +55,23 @@ jobs:
             return res.json();
           }
 
+          function validate(rows) {
+            return [...new Map(
+              rows.filter(r =>
+                Number.isFinite(r.ts) &&
+                r.ts <= NOW &&
+                [r.open, r.high, r.low, r.close]
+                  .every(v => Number.isFinite(v) && v > 0) &&
+                r.high >= Math.max(r.open, r.close, r.low) &&
+                r.low <= Math.min(r.open, r.close)
+              ).map(r => [r.ts, r])
+            ).values()].sort((a, b) => a.ts - b.ts);
+          }
+
           function normalize(data) {
             if (!Array.isArray(data)) return [];
 
-            const rows = data.map(r => {
+            return validate(data.map(r => {
               const v = Array.isArray(r) ? r : [
                 r.d ?? r.datetime ?? r.date,
                 r.o ?? r.open,
@@ -68,27 +92,10 @@ jobs:
                 low: Number(v[3]),
                 close: Number(v[4])
               };
-            });
-
-            return validate(rows);
+            }));
           }
 
-          function validate(rows) {
-            const valid = rows.filter(r =>
-              Number.isFinite(r.ts) &&
-              r.ts <= now &&
-              [r.open, r.high, r.low, r.close]
-                .every(v => Number.isFinite(v) && v > 0) &&
-              r.high >= Math.max(r.open, r.close, r.low) &&
-              r.low <= Math.min(r.open, r.close)
-            );
-
-            return [...new Map(
-              valid.map(r => [r.ts, r])
-            ).values()].sort((a, b) => a.ts - b.ts);
-          }
-
-          function emaSeries(values, period = 20) {
+          function ema(values, period = 20) {
             if (values.length < period) return [];
 
             const k = 2 / (period + 1);
@@ -103,6 +110,30 @@ jobs:
             }
 
             return result;
+          }
+
+          function atr(rows, period = 14) {
+            const tr = rows.map((r, i) => {
+              if (!i) return r.high - r.low;
+
+              const prev = rows[i - 1].close;
+
+              return Math.max(
+                r.high - r.low,
+                Math.abs(r.high - prev),
+                Math.abs(r.low - prev)
+              );
+            });
+
+            let value = tr.slice(0, period)
+              .reduce((a, b) => a + b, 0) / period;
+
+            for (const v of tr.slice(period)) {
+              value =
+                (value * (period - 1) + v) / period;
+            }
+
+            return value;
           }
 
           function swings(rows, width = 2) {
@@ -123,6 +154,7 @@ jobs:
               if (neighbors.every(n => r.high > n.high)) {
                 highs.push({
                   time: r.time,
+                  ts: r.ts,
                   price: r.high
                 });
               }
@@ -130,6 +162,7 @@ jobs:
               if (neighbors.every(n => r.low < n.low)) {
                 lows.push({
                   time: r.time,
+                  ts: r.ts,
                   price: r.low
                 });
               }
@@ -138,25 +171,32 @@ jobs:
             return { highs, lows };
           }
 
-          function round(v) {
-            return Number(v.toFixed(4));
-          }
-
           function analyze(rows) {
             if (rows.length < 100) {
               throw new Error('Insufficient candles');
             }
 
             const last = rows.at(-1);
-            const closes = rows.map(r => r.close);
-            const series = emaSeries(closes);
+            const prev = rows.at(-2);
+            const series = ema(rows.map(r => r.close));
+
             const ema20 = series.at(-1);
+            const atr14 = atr(rows);
+
+            if (!(atr14 > 0)) {
+              throw new Error('Invalid ATR');
+            }
 
             const slope =
-              (ema20 / series.at(-6) - 1) * 100;
+              (ema20 - series.at(-6)) / atr14;
 
+            const distance =
+              (last.close - ema20) / atr14;
+
+            // Only use pivots confirmed before
+            // the latest candle.
             const { highs, lows } = swings(
-              rows.slice(-100)
+              rows.slice(-101, -1)
             );
 
             const h1 = highs.at(-2)?.price;
@@ -169,54 +209,163 @@ jobs:
             const lh = h2 < h1;
             const ll = l2 < l1;
 
-            const above = last.close > ema20;
-            const below = last.close < ema20;
+            const bullStructure = hh && hl;
+            const bearStructure = lh && ll;
+
+            // ATR buffer reduces tiny false breaks.
+            const buffer = atr14 * 0.1;
+
+            const breakUp =
+              Number.isFinite(h2) &&
+              last.close > h2 + buffer;
+
+            const breakDown =
+              Number.isFinite(l2) &&
+              last.close < l2 - buffer;
+
+            const newBreakUp =
+              breakUp && prev.close <= h2 + buffer;
+
+            const newBreakDown =
+              breakDown && prev.close >= l2 - buffer;
+
+            let event = 'NONE';
+
+            if (breakUp) {
+              event = bearStructure
+                ? 'CHOCH_UP_CANDIDATE'
+                : 'BOS_UP_CANDIDATE';
+            }
+
+            if (breakDown) {
+              event = bullStructure
+                ? 'CHOCH_DOWN_CANDIDATE'
+                : 'BOS_DOWN_CANDIDATE';
+            }
 
             let trend = '震荡或结构不明确';
+            let direction = 0;
 
-            if (hh && hl) {
-              if (above && slope > 0) {
-                trend = '上涨趋势';
-              } else if (below && slope < 0) {
-                trend = '上涨趋势疑似反转';
-              } else {
-                trend = '上涨趋势中的回调';
-              }
-            } else if (lh && ll) {
-              if (below && slope < 0) {
-                trend = '下跌趋势';
-              } else if (above && slope > 0) {
-                trend = '下跌趋势疑似反转';
-              } else {
-                trend = '下跌趋势中的反弹';
-              }
+            if (breakDown && bullStructure) {
+              trend = '上涨趋势疑似反转';
+              direction = -1;
+
+            } else if (breakUp && bearStructure) {
+              trend = '下跌趋势疑似反转';
+              direction = 1;
+
+            } else if (
+              breakDown && lh &&
+              distance < 0 && slope < 0
+            ) {
+              trend = '下跌趋势';
+              direction = -1;
+
+            } else if (
+              breakUp && hl &&
+              distance > 0 && slope > 0
+            ) {
+              trend = '上涨趋势';
+              direction = 1;
+
+            } else if (bullStructure) {
+              trend = distance > 0 && slope > 0
+                ? '上涨趋势'
+                : '上涨趋势中的回调';
+
+              direction = 1;
+
+            } else if (bearStructure) {
+              trend = distance < 0 && slope < 0
+                ? '下跌趋势'
+                : '下跌趋势中的反弹';
+
+              direction = -1;
+            }
+
+            // Heuristic score, not probability.
+            const clamp = (v, max) =>
+              Math.max(0, Math.min(max, v));
+
+            let score = 0;
+
+            if (direction !== 0) {
+              const alignedStructure = direction > 0
+                ? bullStructure : bearStructure;
+
+              const alignedBreak = direction > 0
+                ? breakUp : breakDown;
+
+              score += alignedStructure ? 25 : 0;
+              score += alignedBreak ? 25 : 0;
+
+              score += clamp(
+                direction * slope * 20, 20
+              );
+
+              score += clamp(
+                direction * distance * 10, 20
+              );
+
+              score += clamp(
+                direction *
+                (last.close - last.open) /
+                atr14 * 10, 10
+              );
             }
 
             const recent = rows.slice(-20);
+
+            const levels = [
+              ...highs.slice(-5).map(x => x.price),
+              ...lows.slice(-5).map(x => x.price),
+              Math.max(...recent.map(x => x.high)),
+              Math.min(...recent.map(x => x.low))
+            ];
+
+            const unique = [...new Set(levels)];
+
+            const supports = unique
+              .filter(v => v < last.close)
+              .sort((a, b) => b - a)
+              .slice(0, 3);
+
+            const resistances = unique
+              .filter(v => v > last.close)
+              .sort((a, b) => a - b)
+              .slice(0, 3);
 
             return {
               candleCount: rows.length,
               lastTime: last.time,
               lastOHLC: last,
               ema20: round(ema20),
-              emaSlope5BarsPct: round(slope),
-              priceVsEMA20: above
-                ? 'above'
-                : below ? 'below' : 'equal',
+              atr14: round(atr14),
+              emaSlopeATR: round(slope),
+              distanceFromEMA_ATR: round(distance),
+
               structure: {
-                high: hh ? 'HH' : lh ? 'LH' : 'unknown',
-                low: hl ? 'HL' : ll ? 'LL' : 'unknown'
+                high: hh ? 'HH' : lh ? 'LH' : 'UNKNOWN',
+                low: hl ? 'HL' : ll ? 'LL' : 'UNKNOWN',
+                confirmedHigh: h2 ?? null,
+                confirmedLow: l2 ?? null
               },
-              recentSwingHighs: highs.slice(-3),
-              recentSwingLows: lows.slice(-3),
-              rangeHigh20: Math.max(
-                ...recent.map(r => r.high)
-              ),
-              rangeLow20: Math.min(
-                ...recent.map(r => r.low)
-              ),
+
+              structureEvent: event,
+              newBreakUp,
+              newBreakDown,
+
               provisionalTrend: trend,
-              ageHours: round((now - last.ts) / HOUR)
+              trendStrength: Math.round(score),
+
+              supportCandidates: supports,
+              resistanceCandidates: resistances,
+
+              invalidationReference:
+                direction > 0 ? l2 ?? null :
+                direction < 0 ? h2 ?? null : null,
+
+              ageHours: round((NOW - last.ts) / HOUR)
             };
           }
 
@@ -225,152 +374,170 @@ jobs:
           async function futures(symbol) {
             try {
               const url =
-                'https://stock2.finance.sina.com.cn' +
-                '/futures/api/json.php/' +
+                BASE +
                 'InnerFuturesNewService.getFewMinLine' +
                 '?symbol=' + symbol + '&type=60';
 
               const raw = await request(url);
               const rows = normalize(raw);
 
-              // Conservative test: omit bars less
-              // than one hour old until timestamp
-              // semantics are independently verified.
+              // Conservative provisional filter.
               const eligible = rows.filter(
-                r => r.ts + HOUR <= now
+                r => r.ts + HOUR <= NOW
               );
+
+              const report = analyze(eligible);
 
               results.push({
                 symbol,
                 source: 'Sina',
                 status: 'PROVISIONAL',
+                productionEligible: false,
                 mainContractVerified: false,
-                timestampSemanticsVerified: false,
                 sessionVerified: false,
+                timestampSemanticsVerified: false,
+                freshnessVerified: false,
+                staleOver72Hours:
+                  report.ageHours > 72,
                 excludedRecentBars:
                   rows.length - eligible.length,
-                ...analyze(eligible)
+                ...report
               });
 
             } catch (e) {
               results.push({
                 symbol,
                 status: 'FAILED',
+                productionEligible: false,
                 error: e.message
               });
             }
-          }
-
-          async function goldYahoo(host) {
-            const symbol = 'XAUUSD=X';
-
-            const url =
-              `https://${host}.finance.yahoo.com` +
-              '/v8/finance/chart/' +
-              encodeURIComponent(symbol) +
-              '?interval=60m&range=1mo';
-
-            const raw = await request(url);
-            const data = raw.chart?.result?.[0];
-
-            if (!data) {
-              throw new Error('No chart data');
-            }
-
-            const quote = data.indicators?.quote?.[0];
-
-            if (!quote || !data.timestamp) {
-              throw new Error('No OHLC data');
-            }
-
-            const rows = validate(
-              data.timestamp.map((t, i) => ({
-                time: new Date(t * 1000).toISOString(),
-                ts: t * 1000,
-                open: Number(quote.open[i]),
-                high: Number(quote.high[i]),
-                low: Number(quote.low[i]),
-                close: Number(quote.close[i])
-              }))
-            ).filter(r => r.ts + HOUR <= now);
-
-            return {
-              symbol: 'XAUUSD',
-              source: host,
-              providerSymbol: data.meta?.symbol,
-              instrumentType: data.meta?.instrumentType,
-              currency: data.meta?.currency,
-              exchangeName: data.meta?.exchangeName,
-              spotIdentityVerified: false,
-              status: 'PROVISIONAL',
-              ...analyze(rows)
-            };
           }
 
           for (const symbol of ['RU0', 'FU0', 'SH0']) {
             await futures(symbol);
           }
 
-          for (const host of ['query1', 'query2']) {
+          // Actual-contract candidate validation.
+          // These are not automatically selected
+          // as the main contract.
+          const contractCandidates = [];
+
+          for (const symbol of [
+            'RU2701', 'RU2705',
+            'FU2701', 'FU2705',
+            'SH2701', 'SH2705'
+          ]) {
             try {
-              results.push(await goldYahoo(host));
-              break;
+              const url =
+                BASE +
+                'InnerFuturesNewService.getFewMinLine' +
+                '?symbol=' + symbol + '&type=60';
+
+              const raw = await request(url);
+              const rows = normalize(raw).filter(
+                r => r.ts + HOUR <= NOW
+              );
+
+              contractCandidates.push({
+                symbol,
+                validCount: rows.length,
+                lastTime: rows.at(-1)?.time,
+                lastClose: rows.at(-1)?.close,
+                mainContractVerified: false
+              });
+
             } catch (e) {
-              results.push({
-                symbol: 'XAUUSD',
-                source: host,
-                status: 'FAILED',
+              contractCandidates.push({
+                symbol,
                 error: e.message
               });
             }
           }
 
-          // Additional spot gold connectivity probe.
-          // Binary response is not yet decoded.
-          try {
-            const d = new Date(now);
-            const year = d.getUTCFullYear();
-            const month = String(
-              d.getUTCMonth()
-            ).padStart(2, '0');
+          // Optional spot-gold provider.
+          async function gold() {
+            const token = process.env.ITICK_TOKEN;
 
-            const url =
-              'https://datafeed.dukascopy.com/datafeed/' +
-              `XAUUSD/${year}/${month}/` +
-              'BID_candles_hour_1.bi5';
+            if (!token) {
+              results.push({
+                symbol: 'XAUUSD',
+                source: 'iTick',
+                status: 'API_TOKEN_REQUIRED',
+                productionEligible: false
+              });
 
-            const res = await fetch(url, {
-              signal: AbortSignal.timeout(20000)
-            });
+              return;
+            }
 
-            const bytes =
-              (await res.arrayBuffer()).byteLength;
+            try {
+              const url =
+                'https://api.itick.org/forex/kline' +
+                '?region=GB&code=XAUUSD' +
+                '&kType=5&limit=500';
 
-            results.push({
-              symbol: 'XAUUSD',
-              source: 'Dukascopy',
-              httpStatus: res.status,
-              bytes,
-              status: res.ok
-                ? 'BINARY_UNVALIDATED'
-                : 'FAILED'
-            });
-          } catch (e) {
-            results.push({
-              symbol: 'XAUUSD',
-              source: 'Dukascopy',
-              status: 'FAILED',
-              error: e.message
-            });
+              const raw = await request(url, {
+                token,
+                accept: 'application/json'
+              });
+
+              if (!Array.isArray(raw.data)) {
+                throw new Error('No valid data array');
+              }
+
+              const rows = validate(
+                raw.data.map(r => {
+                  const ts = Number(r.t);
+
+                  return {
+                    ts,
+                    time: Number.isFinite(ts) &&
+                      Math.abs(ts) <= 8640000000000000
+                      ? new Date(ts).toISOString()
+                      : '',
+                    open: Number(r.o),
+                    high: Number(r.h),
+                    low: Number(r.l),
+                    close: Number(r.c)
+                  };
+                })
+              ).filter(r => r.ts + HOUR <= NOW);
+
+              results.push({
+                symbol: 'XAUUSD',
+                source: 'iTick',
+                status: 'PROVISIONAL',
+                productionEligible: false,
+                timestampSemanticsVerified: false,
+                sessionVerified: false,
+                spotIdentityVerified: false,
+                ...analyze(rows)
+              });
+
+            } catch (e) {
+              results.push({
+                symbol: 'XAUUSD',
+                source: 'iTick',
+                status: 'FAILED',
+                productionEligible: false,
+                error: e.message
+              });
+            }
           }
 
+          await gold();
+
           console.log('MARKET_REPORT_BEGIN');
+
           console.log(JSON.stringify({
-            version: '0.3',
+            version: '0.4',
             generatedAt: new Date().toISOString(),
             mode: 'validation_only',
-            results
+            productionReady: false,
+            results,
+            contractCandidates
           }, null, 2));
+
           console.log('MARKET_REPORT_END');
 
           JS
