@@ -567,12 +567,58 @@ function researchMarkers(r,trades){
  return labels;
 }
 
+// V2.7 predeclared one-factor sensitivity experiments, no parameter selection.
+function sensitivityScenarios(){
+ return [
+ {id:'REFERENCE',minScore:80,targetR:2,slippageTicks:1,costR:.1},
+ {id:'FEE_LOW',minScore:80,targetR:2,slippageTicks:1,costR:.05},
+ {id:'FEE_HIGH',minScore:80,targetR:2,slippageTicks:1,costR:.2},
+ {id:'SLIPPAGE_ZERO',minScore:80,targetR:2,slippageTicks:0,costR:.1},
+ {id:'SLIPPAGE_HIGH',minScore:80,targetR:2,slippageTicks:3,costR:.1},
+ {id:'SCORE_75',minScore:75,targetR:2,slippageTicks:1,costR:.1},
+ {id:'SCORE_85',minScore:85,targetR:2,slippageTicks:1,costR:.1},
+ {id:'TARGET_3R',minScore:80,targetR:3,slippageTicks:1,costR:.1}
+ ];
+}
+function researchGates(opp,minScore,targetR){
+ const gates=opp.blockers.filter(x=>!['DATA_AND_CANDLE_CLOSURE_UNVERIFIED','QUALITY_BELOW_80','ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN'].includes(x));
+ if(!Number.isFinite(opp.score)||opp.score<minScore)gates.push('QUALITY_BELOW_THRESHOLD');
+ if(!Number.isFinite(opp.plan?.roomToObstacleR)||opp.plan.roomToObstacleR<targetR)gates.push('INSUFFICIENT_ROOM_FOR_TARGET');
+ return gates;
+}
+function sensitivityStudy(history,execution){
+ if(!execution.spec)return {status:'MISSING_CONTRACT_SPEC'};
+ const periods=Object.keys(history).map(Number).sort((a,b)=>b-a);
+ if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
+ const rows=history[periods.at(-1)];
+ if(rows.length<250)return {status:'INSUFFICIENT_HISTORY'};
+ // Cache only causal per-decision snapshots; separate full and truncated history caches.
+ const cutoff=rows[Math.floor(rows.length*.7)].ts;
+ const train=Object.fromEntries(periods.map(p=>[p,history[p].filter(r=>r.ts<cutoff)]));
+ const caches={development:new Map(),holdout:new Map()};
+ const summary=r=>({evaluated:r.evaluated,signals:r.signals,trades:r.closedTrades,wins:r.wins,netR:r.totalNetR,expectancyR:r.expectancyR,maxDrawdownR:r.maxDrawdownR,winRate:r.winRate,pending:r.pending});
+ const scenarios=sensitivityScenarios().map(p=>{
+   const options={model:'ZONES_RESEARCH',execution:{...execution,fees:null,feeMode:'HYPOTHETICAL_FIXED_R',slippageTicks:p.slippageTicks},costR:p.costR,minScore:p.minScore,targetR:p.targetR,sensitivity:true};
+   return {...p,development:summary(backtest(train,{...options,snapshotCache:caches.development})),holdout:summary(backtest(history,{...options,startTs:cutoff,snapshotCache:caches.holdout}))};
+ });
+ const ref=scenarios[0];
+ return {status:'RESEARCH_ONLY',model:'ZONES_RESEARCH',cutoff:new Date(cutoff).toISOString(),scenarios,diagnostics:{holdoutTotalTradesAcrossScenarios:scenarios.reduce((n,s)=>n+s.holdout.trades,0),holdoutScenarioNetRange:[Math.min(...scenarios.map(s=>s.holdout.netR)),Math.max(...scenarios.map(s=>s.holdout.netR))],referenceHoldoutTrades:ref.holdout.trades,sampleSufficient:scenarios.every(s=>s.holdout.trades>=30)},note:'One-factor perturbations, not a search for optimum. Scenario trades overlap; totals are not unique trades. Scores retain their original 2R room component even for 3R scenario. No live rule changes. 30 trades is a preliminary diagnostic floor, not statistical proof.'};
+}
+function selfTestSensitivity(){
+ const rows=sensitivityScenarios(),ref=rows[0];
+ const changed=rows.slice(1).every(r=>['minScore','targetR','slippageTicks','costR'].filter(k=>r[k]!==ref[k]).length===1);
+ const opp={score:79,plan:{roomToObstacleR:2.5},blockers:['DATA_AND_CANDLE_CLOSURE_UNVERIFIED','QUALITY_BELOW_80','NO_STRUCTURE_STOP']};
+ const tests={referencePreserved:ref.minScore===80&&ref.targetR===2&&ref.slippageTicks===1&&ref.costR===.1,oneFactor:changed,scoreFilter:researchGates(opp,80,2).includes('QUALITY_BELOW_THRESHOLD'),scoreExperiment:!researchGates(opp,75,2).includes('QUALITY_BELOW_THRESHOLD'),threeR:researchGates(opp,75,3).includes('INSUFFICIENT_ROOM_FOR_TARGET'),hardGatePreserved:researchGates(opp,75,2).includes('NO_STRUCTURE_STOP'),unknownRoomRejected:researchGates({...opp,plan:null},75,2).includes('INSUFFICIENT_ROOM_FOR_TARGET')};
+ if(Object.values(tests).some(v=>!v))throw Error('Sensitivity tests failed '+JSON.stringify(tests));return tests;
+}
+
 function backtest(history,options={}){
   const periods=Object.keys(history).map(Number).sort((a,b)=>b-a);
   if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
   const p=periods.at(-1), rows=history[p], gap=p*60000;
   const model=options.model??'BASELINE';
   const execution=options.execution??null;
+  const minScore=options.minScore??80,targetR=options.targetR??2;
   const nearMisses=[];
   const maxHold=options.mode==='SCALP_RESEARCH'?6:options.mode==='SWING_RESEARCH'?40:20, trades=[], rejects={}, scoreHistogram={}, gatePassCounts={}, exclusiveRejects={}; let maxScore=null, eligibleBeforeScore=0; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
   const costR=options.costR??0.1; // sensitivity assumption, not broker fee estimate
@@ -583,16 +629,17 @@ function backtest(history,options={}){
   while(i<rows.length-1){
     const decision=rows[i].ts;
     // latest potentially available bar under the conservative start-label assumption.
-    const snapshots=periods.map(period=>{
+    let snapshots=options.snapshotCache?.get(decision);
+    if(!snapshots){snapshots=periods.map(period=>{
       const available=history[period].filter(r=>r.ts<=decision);
       return available.length>=100?{...analyze(available),period,status:'PROVISIONAL',researchEndLabel:true}:null;
-    });
+    });options.snapshotCache?.set(decision,snapshots);}
     if(snapshots.some(x=>!x)){i++;continue;}
     evaluated++;
     const opp=strategyOpportunity(snapshots,model);
     const score=opp.score;
     if(Number.isFinite(score)){const bucket=Math.floor(score/10)*10;scoreHistogram[bucket]=(scoreHistogram[bucket]??0)+1;maxScore=maxScore===null?score:Math.max(maxScore,score);}
-    const gates=opp.blockers.filter(x=>x!=='DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
+    const gates=options.sensitivity?researchGates(opp,minScore,targetR):opp.blockers.filter(x=>x!=='DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
     if(!gates.some(g=>g!=='QUALITY_BELOW_80'))eligibleBeforeScore++;
     for(const gate of ['PERIOD_TIMESTAMPS_MISMATCH','DIRECTION_NOT_ALIGNED','HIGH_EMA_EXTENSION_CHASE_RISK','NO_QUALIFIED_DIRECTIONAL_SIGNAL','NO_STRUCTURE_STOP','ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN','QUALITY_BELOW_80'])if(!gates.includes(gate))gatePassCounts[gate]=(gatePassCounts[gate]??0)+1;
     if(gates.length===1){exclusiveRejects[gates[0]]=(exclusiveRejects[gates[0]]??0)+1;if(nearMisses.length<20)nearMisses.push({time:rows[i].time,score:opp.score,direction:opp.direction,gate:gates[0],roomR:opp.plan?.roomToObstacleR??null,stopBasis:opp.plan?.stopBasis??null});}
@@ -605,9 +652,9 @@ function backtest(history,options={}){
     const d=opp.direction==='LONG'?1:-1;
     const {entry,stop}=executionEntry(rows[j].open,opp.plan.stopReference,d,execution),risk=d*(entry-stop);
     if(!(risk>0)){reject('ENTRY_GAPPED_PAST_STOP');i=j+1;continue;}
-    const target=snapTick(entry+d*2*risk,execution?.spec?.tick,d);
+    const target=snapTick(entry+d*targetR*risk,execution?.spec?.tick,d);
     const obstacle=opp.plan.nearestKnownObstacle;
-    if(obstacle===null||d*(obstacle-entry)<2*risk){reject('ENTRY_ROOM_BELOW_2R');i=j+1;continue;}
+    if(obstacle===null||d*(obstacle-entry)<d*(target-entry)){reject('ENTRY_ROOM_BELOW_TARGET');i=j+1;continue;}
     let exit=null,k=j;
     for(;k<rows.length&&k<j+maxHold;k++){exit=simulateBar(rows[k],d,stop,target);if(exit)break;}
     if(!exit&&k===rows.length){pending++;break;}
@@ -728,6 +775,7 @@ for(const period of [...new Set(query.periods)]){
 }
 const execution=executionSettings(symbol,query);
 const executionTests=selfTestExecution();
+const sensitivityTests=selfTestSensitivity();
 const selfTests=selfTestOpportunity();
 const opportunity=assessOpportunity(results);
 const replayTests=selfTestReplay();
@@ -735,6 +783,7 @@ const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).len
 const zoneTests=selfTestZones();
 const experimentalOpportunity=assessOpportunity(results,'ZONES_RESEARCH');
 const experimentalReplay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR,execution,model:'ZONES_RESEARCH'});
+const sensitivity=query.sensitivity===true&&query.backtest!==false?(Object.keys(history).length===query.periods.length?sensitivityStudy(history,execution):{status:'INCOMPLETE_DATA'}):{status:'DISABLED'};
 const chartTests=selfTestChart();
 const strategyTests=selfTestStrategies();
 const strategyModels=['PULLBACK_RESEARCH','BREAKOUT_RESEARCH','RANGE_RESEARCH'];
@@ -750,7 +799,7 @@ const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-const finalReport={version:'2.6',execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+const finalReport={version:'2.7',sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
 fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
 console.log(JSON.stringify(finalReport,null,2));
 console.log('MARKET_REPORT_END');
