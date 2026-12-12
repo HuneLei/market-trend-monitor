@@ -1,4 +1,4 @@
-name: Market Data Test V0.5
+name: Market Data Test V0.5.1
 
 on:
   workflow_dispatch:
@@ -35,7 +35,7 @@ jobs:
             unzip -o previous.zip -d previous
           fi
 
-      - name: Market Trend Engine V0.5
+      - name: Market Trend Engine V0.5.1
         env:
           ITICK_TOKEN: ${{ secrets.ITICK_TOKEN }}
         run: |
@@ -401,13 +401,14 @@ jobs:
           }
           async function discover(prefix) {
             // Discover all listed contracts via the exchange-wide quote list.
-            const node = prefix === 'SH' ? 'czce' : 'shfe';
+            const node = prefix === 'SH' ? 'czce_qh' : 'shfe_qh';
             const found = new Map();
             let complete = false;
             for(let page=1;page<=30;page++){
               const q = new URLSearchParams({page:String(page),num:'80',sort:'symbol',asc:'1',node,base:'futures'});
               const data = await request(quoteBase+'?'+q);
               if(!Array.isArray(data)) throw Error('Invalid quote list');
+              console.log('QUOTE_DIAGNOSTIC',JSON.stringify({prefix,node,page,count:data.length,sample:data.slice(0,2)}));
               if(!data.length){complete=true;break;}
               for(const r of data){
                 const symbol=String(r.symbol??'').toUpperCase();
@@ -532,7 +533,7 @@ jobs:
           console.log('MARKET_REPORT_BEGIN');
 
           console.log(JSON.stringify({
-            version: '0.5',
+            version: '0.5.1',
             generatedAt: new Date().toISOString(),
             mode: 'validation_only',
             productionReady: false,
