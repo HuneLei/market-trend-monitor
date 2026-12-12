@@ -1,0 +1,29 @@
+name: AL2705 one-off history diagnostic
+on:
+  push:
+    paths:
+      - .github/workflows/al2705-diagnostic.yml
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          cat > prepare-al.mjs <<'EOF'
+          import fs from 'node:fs';
+          const source=fs.readFileSync('analyze.mjs','utf8');
+          const marker="import fs from 'node:fs';";
+          const i=source.indexOf(marker);
+          if(i<0)throw Error('Engine boundary missing');
+          const core=source.slice(0,i);
+          const extra = "\nconst symbol='AL2705';\nconst histories={},quality={};\nfunction alSlots(day,p){\n if(tradingDay(day)!==true)return [];\n const blocks=[[[540,615],[630,690],[810,900]]];\n if(!noNight.has(day))blocks.push([[1260,1500]]);\n return blocks.flatMap(block=>{const mins=[];for(const [a,b] of block)for(let m=a+1;m<=b;m++)mins.push(m);const out=[];for(let i=0;i<mins.length;i+=p){const group=mins.slice(i,i+p);out.push({ts:dateTs(day)+group.at(-1)*60000,minutes:group,day});}return out;});\n}\nfor(const period of [15,60]){\n try{\n const raw=await request(BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type='+period);\n const normalized=normalize(raw,{quarantineFutureTail:true});\n const eligible=normalized.rows.filter(r=>r.ts+period*60000<=NOW);\n const expected=new Set();\n for(let day=dateTs(localDate(eligible[0].ts))-86400000;day<=NOW;day+=86400000)for(const v of alSlots(localDate(day),period))if(v.ts>=eligible[0].ts&&v.ts+period*60000<=NOW)expected.add(v.ts);\n const actual=new Set(eligible.map(r=>r.ts));\n const unexpected=eligible.filter(r=>!expected.has(r.ts));\n const missing=[...expected].filter(t=>!actual.has(t));\n histories[period]=eligible;\n quality[period]={total:eligible.length,first:eligible[0]?.time,last:eligible.at(-1)?.time,quarantined:normalized.quarantined,unexpected:unexpected.length,missing:missing.length,unexpectedExamples:unexpected.slice(-10).map(r=>r.time),missingExamples:missing.slice(-10).map(t=>new Date(t+8*3600000).toISOString().slice(0,19))};\n }catch(e){quality[period]={error:e.message};}\n}\nconst out={symbol,generatedAt:new Date().toISOString(),quality,formalSignalsEnabled:false,results:[]};\nfunction describe(rows,period,kind){\n const report=analyze(rows);\n const values=ema(rows.map(r=>r.close));\n const chart=rows.slice(-24).map((r,i)=>[r.time,r.open,r.high,r.low,r.close,round(values[values.length-Math.min(24,rows.length)+i])]);\n return {period,kind,...report,chart};\n}\nif(histories[15]&&quality[15].unexpected===0&&quality[15].missing===0){\n out.results.push(describe(histories[15],15,'PRIMARY_EXCLUDING_FUTURE_TAIL'));\n const map=new Map(histories[15].map(r=>[r.ts,r]));\n const derived=[];\n for(let day=dateTs(localDate(histories[15][0].ts))-86400000;day<=NOW;day+=86400000){\n const d=localDate(day);\n const fine=alSlots(d,15),coarse=alSlots(d,60);\n for(const c of coarse){\n const start=c.minutes[0],end=c.minutes.at(-1);\n const parts=fine.filter(v=>v.minutes.at(-1)>=start&&v.minutes.at(-1)<=end).map(v=>map.get(v.ts));\n if(!parts.length||parts.some(x=>!x))continue;\n derived.push({ts:c.ts,time:new Date(c.ts+8*3600000).toISOString().slice(0,19).replace('T',' '),open:parts[0].open,high:Math.max(...parts.map(x=>x.high)),low:Math.min(...parts.map(x=>x.low)),close:parts.at(-1).close});\n }\n }\n if(derived.length>=100){out.results.push(describe(derived,60,'DERIVED_FROM_15M'));if(histories[60])out.comparison=compareSources(derived,histories[60]);}\n}\nif(histories[60]&&quality[60].unexpected===0&&quality[60].missing===0)out.results.push(describe(histories[60],60,'PRIMARY_EXCLUDING_FUTURE_TAIL'));\nconsole.log('AL_DIAGNOSTIC_BEGIN');\nconsole.log(JSON.stringify(out,null,2));\nconsole.log('AL_DIAGNOSTIC_END');\n";
+          fs.writeFileSync('al-diagnostic-run.mjs',core+'\n'+extra);
+          EOF
+          node prepare-al.mjs
+          node al-diagnostic-run.mjs
