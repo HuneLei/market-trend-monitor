@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {alignClosed,resonance} from './price-action-v45.mjs';
+const x=(ts,direction=1,contract='RU2705')=>({ts,direction,contract});
+const h=[x(60),x(120,-1),x(180)];
+assert.equal(alignClosed(x(119),h,60).ts,60);
+assert.equal(alignClosed(x(120),h,60).ts,120);
+assert.equal(alignClosed(x(59),h,60),null);
+assert.equal(alignClosed(x(121),h.slice(0,1),60),null);
+assert.deepEqual(alignClosed(x(119),h,60),alignClosed(x(119),h.slice(0,1),60));
+assert.equal(resonance(x(119),[h[0]]).direction,1);
+assert.equal(resonance(x(120),[h[1]]).direction,0);
+assert.equal(resonance(x(119),[h[1]]).direction,0);
+assert.equal(resonance(x(119),[x(60,1,'AL2705')]).direction,0);
+assert.equal(resonance(x(119),[null]).direction,0);
+assert.equal(resonance(x(119),[x(60,0)]).direction,0);
+assert.equal(resonance(x(119,-1),[x(60,-1)]).direction,-1);
+assert.equal(resonance(x(119),[h[0]]).formalSignalsEnabled,false);
+console.log('V45_TESTS 13 passed');
