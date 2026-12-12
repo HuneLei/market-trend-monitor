@@ -1,5 +1,5 @@
 {
-  "symbol": "MA2701",
+  "symbol": "AL2705",
   "periods": [
     15,
     60
@@ -7,5 +7,5 @@
   "profile": "QUICK",
   "backtest": false,
   "crossCheck": true,
-  "requestId": "ma2701-20261212-on-demand-01"
+  "requestId": "al2705-20261212-1138"
 }
