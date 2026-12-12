@@ -472,8 +472,8 @@ const CONTRACT_SPECS={
  FG:{tick:1,multiplier:20,source:'https://www.czce.com.cn/cn/content_file/flfg/zcjywgz/pzxz/2026/11/dc5ca295ad8e44d9b28c44a055675142.pdf'},
  AU:{tick:.02,multiplier:1000,source:'https://www.shfe.com.cn/products/futures/metal/ferrousandpreciousmetal/'}
 };
-function executionSettings(symbol,q){
- const spec=CONTRACT_SPECS[symbol.replace(/\d+$/,'')]??null;
+function executionSettings(symbol,q,providerSpec=null){
+ const spec=providerSpec??CONTRACT_SPECS[symbol.replace(/\d+$/,'')]??null;
  const slip=q.slippageTicks??1,fees=q.fees??null;
  if(!Number.isInteger(slip)||slip<0||slip>20)throw Error('Invalid slippageTicks');
  if(fees!==null&&(!spec||typeof fees!=='object'||!['openFixed','closeFixed','openRate','closeRate'].every(k=>Number.isFinite(fees[k]??0)&&(fees[k]??0)>=0&&(fees[k]??0)<= (k.endsWith('Rate')?0.01:10000))))throw Error('Invalid fee scenario');
@@ -957,7 +957,7 @@ async function sinaDiagnostic(symbol,period,primary){
  }catch(e){return {status:'UNAVAILABLE',source:url,error:e.message};}
 }
 function selfTestTq(){
- const a=Date.parse('2026-12-11T23:00:00+08:00');
+ const a=Math.floor((NOW-3600000)/900000)*900000;
  const bars=Array.from({length:100},(_,i)=>{const startTs=a-(100-i)*900000,ts=startTs+900000;return {id:i,startTs,ts,endTs:ts,startTime:new Date(startTs+8*3600000).toISOString().slice(0,19).replace('T',' '),time:new Date(ts+8*3600000).toISOString().slice(0,19).replace('T',' '),open:10,high:12,low:9,close:11};});
  const input={status:'OK',count:100,rows:bars};
  const reject=p=>{try{tqRows(p,15);return false;}catch{return true;}};
@@ -1025,8 +1025,9 @@ for(const period of [...new Set(query.periods)]){
  results.push({symbol,period,status,productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,quarantined,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
  }catch(e){const secondary=query.crossCheck===true?await eastmoneyCandidate(symbol,period):{status:'DISABLED'};const {rows:secondaryRows,...secondaryInfo}=secondary;reliability.push({period,grade:'D_PRIMARY_FAILED',primaryError:e.message,secondary:secondaryInfo,secondaryCount:secondaryRows?.length??0,note:'Backup diagnostic only; not substituted into research or live analysis'});results.push({symbol,period,status:'FAILED',error:e.message});}
 }
-const execution=executionSettings(symbol,query);
-if(tq?.contract&&Number.isFinite(tq.contract.tick)&&tq.contract.tick>0&&Number.isFinite(tq.contract.multiplier)&&tq.contract.multiplier>0){execution.spec={tick:tq.contract.tick,multiplier:tq.contract.multiplier};execution.specSource='TQSDK_CONTRACT_METADATA';}
+const providerSpec=tq?.contract&&Number.isFinite(tq.contract.tick)&&tq.contract.tick>0&&Number.isFinite(tq.contract.multiplier)&&tq.contract.multiplier>0?{tick:tq.contract.tick,multiplier:tq.contract.multiplier}:null;
+const execution=executionSettings(symbol,query,providerSpec);
+if(providerSpec)execution.specSource='TQSDK_CONTRACT_METADATA';
 const executionTests=selfTestExecution();
 const sensitivityTests=selfTestSensitivity();
 const selfTests=selfTestOpportunity();
