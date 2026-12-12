@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {scoreOpportunity as score} from './price-action-v46.mjs';
+const bar={ts:3600000,open:99,high:101,low:98.8,close:100.8};
+const base={contract:'TEST',direction:1,structureBias:1,structureConfidence:100,atr14:2,distanceFromEMA_ATR:.5,structure:{confirmedLow:99},resistanceCandidates:[110],supportCandidates:[90]};
+const higher=[{...base,ts:bar.ts,period:60,state:'BULL_CHANNEL'}];
+const life={observedTs:bar.ts,direction:1,phase:'DEVELOPING'};
+const input={base,higher,life,bar,verified:true,tick:.2,patterns:[{status:'CONFIRMED',direction:1,observedTs:bar.ts}]};
+const s=score(input),b=(x,k)=>score({...input,...x}).blockers.includes(k);
+const mirror=x=>200-x;
+const bear={...base,direction:-1,structureBias:-1,distanceFromEMA_ATR:-.5,structure:{confirmedHigh:mirror(99)},supportCandidates:[mirror(110)],resistanceCandidates:[mirror(90)]};
+const reverse=score({...input,base:bear,higher:[{...bear,ts:bar.ts,period:60,state:'BEAR_CHANNEL'}],life:{...life,direction:-1},bar:{...bar,open:mirror(bar.open),close:mirror(bar.close),high:mirror(bar.low),low:mirror(bar.high)},patterns:[{status:'CONFIRMED',direction:-1,observedTs:bar.ts}]});
+const tests={scoreBound:s.score>=0&&s.score<=100,components:s.score===Object.values(s.points).reduce((a,b)=>a+b,0),eligible:s.researchEligible,unverified:b({verified:false},'DATA_GATE'),future:b({higher:[{...higher[0],ts:bar.ts+1}]},'HIGHER_CONTEXT_UNCONFIRMED'),stale:b({higher:[{...higher[0],ts:bar.ts-10800001}]},'HIGHER_CONTEXT_UNCONFIRMED'),contract:b({higher:[{...higher[0],contract:'OTHER'}]},'HIGHER_CONTEXT_UNCONFIRMED'),conflict:b({higher:[{...higher[0],direction:-1}]},'HIGHER_CONTEXT_UNCONFIRMED'),unknownRoom:b({base:{...base,resistanceCandidates:[]},higher:[{...higher[0],resistanceCandidates:[]}]},'ROOM_LT_2R_OR_UNKNOWN'),insufficientRoom:b({base:{...base,resistanceCandidates:[101]}},'ROOM_LT_2R_OR_UNKNOWN'),badStop:b({base:{...base,structure:{confirmedLow:102}}},'INVALID_STRUCTURE_STOP'),extension:b({base:{...base,distanceFromEMA_ATR:3}},'EXTENDED_OR_INVALID_LOCATION'),exhaustion:b({life:{...life,phase:'EXHAUSTION_RISK'}},'LIFECYCLE_RISK'),futurePattern:score({...input,patterns:[{status:'CONFIRMED',direction:1,observedTs:bar.ts+1}]}).points.pattern===0,rangeBar:b({bar:{...bar,open:100.8,high:101,low:100,close:100.8},patterns:[]},'NO_CLOSED_TRIGGER'),symmetric:s.score===reverse.score&&reverse.researchEligible,neverFormal:s.formalSignalsEnabled===false&&s.scoreIsProbability===false};
+console.log('V46_TESTS',JSON.stringify(tests));assert.ok(Object.values(tests).every(Boolean));
