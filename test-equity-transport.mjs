@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {requestEquityJson} from './equity-transport.mjs';
+const urls=['https://primary.example/data','https://secondary.example/data'];
+const ok=()=>new Response('{"ok":true}');
+const http=(status,headers={})=>new Response('',{status,headers});
+const net=code=>Object.assign(new TypeError('fetch failed, private detail'),{cause:{code}});
+let n=0;
+function fixture(sequence,overrides={}){
+ let elapsed=0,i=0;const calls=[],sleeps=[];
+ const run=()=>requestEquityJson(overrides.urls??urls,{fetcher:async(u,opts)=>{calls.push({u,opts});elapsed+=100;const item=sequence[i++];if(item instanceof Error)throw item;return item();},clock:()=>elapsed,sleep:async(ms)=>{elapsed+=ms;sleeps.push(ms);},wallClock:()=>Date.parse('2026-12-12T00:00:00Z'),...overrides});
+ return {run,calls,sleeps};
+}
+const check=(b)=>{assert.ok(b);n++;};
+let f=fixture([ok]);let r=await f.run();check(r.json.ok&&r.transport.attempts.length===1&&!r.transport.recovered);
+f=fixture([net('ECONNRESET'),ok]);r=await f.run();check(r.transport.recovered&&r.transport.attempts[0].cause==='ECONNRESET'&&f.calls[1].u.includes('secondary.example'));
+check(f.sleeps[0]===500);
+f=fixture([()=>http(503),ok]);r=await f.run();check(r.transport.attempts[0].httpStatus===503&&r.transport.recovered);
+f=fixture([()=>http(403),ok]);await assert.rejects(f.run,e=>e.message==='HTTP_403'&&e.transport.attempts.length===1);n++;
+f=fixture([()=>http(429,{'Retry-After':'10'}),ok]);await assert.rejects(f.run,e=>e.message==='HTTP_429'&&e.transport.attempts.length===1);n++;
+f=fixture([()=>http(429,{'Retry-After':'3'}),ok],{urls:[urls[0]]});r=await f.run();check(f.sleeps[0]===3000&&r.transport.recovered);
+f=fixture([()=>http(503,{'Retry-After':'60'}),ok]);await assert.rejects(f.run,e=>e.transport.attempts.length===1);n++;
+f=fixture([net('ECONNRESET'),net('EAI_AGAIN'),net('UND_ERR_SOCKET'),ok]);await assert.rejects(f.run,e=>e.transport.attempts.length===3&&!JSON.stringify(e.transport).includes('private detail'));n++;
+f=fixture([net('CERT_HAS_EXPIRED'),ok]);await assert.rejects(f.run,e=>e.message==='NETWORK_OR_TLS_ERROR'&&e.transport.attempts.length===1);n++;
+f=fixture([Object.assign(new Error('timeout'),{name:'TimeoutError'}),ok]);r=await f.run();check(r.transport.attempts[0].error==='TIMEOUT');
+f=fixture([()=>new Response('not json'),ok]);await assert.rejects(f.run,e=>e.message==='INVALID_JSON'&&e.transport.attempts.length===1);n++;
+f=fixture([()=>new Response('{"x":"123456789"}'),ok],{maxBytes:8});await assert.rejects(f.run,e=>e.message==='RESPONSE_TOO_LARGE');n++;
+f=fixture([net('ECONNRESET'),ok],{budgetMs:500});await assert.rejects(f.run,e=>e.transport.attempts.length===1);n++;
+check(f.calls[0].opts.redirect==='error'&&f.calls[0].opts.signal instanceof AbortSignal);
+await assert.rejects(()=>requestEquityJson(['http://primary.example/data']),/INVALID_ENDPOINT/);n++;
+console.log('EQUITY_TRANSPORT_TESTS '+n+'/'+n+' passed');
