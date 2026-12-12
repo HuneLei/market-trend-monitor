@@ -4,6 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {analyze} from './analyze.mjs';
 import {requestEquityJson} from './equity-transport.mjs';
+import {fetchSina,chooseEquitySources} from './equity-sina.mjs';
 import {marketState,patternResearch} from './price-action-v4.mjs';
 
 export function parseEquityQuery(input){
@@ -80,14 +81,7 @@ export function compareOHLC(a,b){
  const last=a.at(-1),other=b.at(-1);
  return {overlap,matched,matchRate:overlap?matched/overlap:null,latestSameTime:last.ts===other.ts,latestMatch:last.ts===other.ts&&['open','high','low','close'].every(k=>Math.abs(last[k]-other[k])<=.00001)};
 }
-export function chooseSources(sources){
- const good=sources.filter(x=>x.status==='OK'),first=good[0];
- if(!first)return {status:'BLOCKED',reason:'NO_VALID_SOURCE'};
- if(good.length===1)return {status:'PROVISIONAL',grade:'SINGLE_SOURCE',selected:first};
- const comparison=compareOHLC(first.rows,good[1].rows);
- if(!comparison.latestMatch||comparison.overlap<20||comparison.matchRate<.95)return {status:'BLOCKED',reason:'SOURCE_CONFLICT_OR_INSUFFICIENT_OVERLAP',comparison};
- return {status:'PROVISIONAL',grade:'DUAL_SOURCE_CORROBORATED',comparison,selected:first};
-}
+export function chooseSources(sources){return chooseEquitySources(sources,compareOHLC);}
 async function tencent(symbol,p){
  const s=symbol.toLowerCase(),param=p==='D'?s+',day,,,320,':s+',m'+p+',,320';
  const route=p==='D'?'/appstock/app/fqkline/get':'/appstock/app/kline/mkline';
@@ -104,19 +98,19 @@ async function eastmoney(symbol,p){
 }
 async function collect(provider,fn,symbol,p,now){
  let transport;
- try{const r=await fn(symbol,p);transport=r.transport;return {provider,status:'OK',transport,...validateRows(r.raw,p,now)};}
+ try{const r=await fn(symbol,p);transport=r.transport;return {provider,status:'OK',transport,meta:r.meta,...validateRows(r.raw,p,now)};}
  catch(e){return {provider,status:'FAILED',stage:e.stage??(transport?'VALIDATE':'TRANSPORT'),error:/^[A-Z0-9_]+$/.test(e.message)?e.message:e.name,transport:e.transport??transport??null};}
 }
 export async function runEquity(input){
  const q=parseEquityQuery(input),now=Date.now(),results=[];
  for(const p of [...new Set(['D',...q.periods])]){
-  const sources=await Promise.all([collect('TENCENT',tencent,q.symbol,p,now),collect('EASTMONEY',eastmoney,q.symbol,p,now)]);
-  const chosen=chooseSources(sources),diagnostics=sources.map(({rows,...x})=>({...x,count:rows?.length??0,latest:rows?.at(-1)?.time??null}));
-  if(chosen.status!=='PROVISIONAL'){results.push({period:p,status:'BLOCKED',reason:chosen.reason,comparison:chosen.comparison,diagnostics});continue;}
+  const sources=await Promise.all([collect('TENCENT',tencent,q.symbol,p,now),collect('EASTMONEY',eastmoney,q.symbol,p,now),collect('SINA',fetchSina,q.symbol,p,now)]);
+  const chosen=chooseSources(sources),legacy=chooseSources(sources.filter(x=>x.provider!=='SINA')),sourceGate={status:chosen.status,grade:chosen.grade,reason:chosen.reason,legacyStatus:legacy.status,legacyGrade:legacy.grade,legacyReason:legacy.reason,pairComparisons:chosen.pairComparisons},diagnostics=sources.map(({rows,...x})=>({...x,count:rows?.length??0,latest:rows?.at(-1)?.time??null}));
+  if(chosen.status!=='PROVISIONAL'){results.push({period:p,status:'BLOCKED',reason:chosen.reason,comparison:chosen.comparison,sourceGate,diagnostics});continue;}
   try{
    const rows=chosen.selected.rows,r=analyze(rows);
    const {lastOHLC,zones,...derived}=r;
-   results.push({period:p,status:'PROVISIONAL',source:chosen.selected.provider,grade:chosen.grade,comparison:chosen.comparison,diagnostics,...derived,lastOHLC,marketState:marketState(rows,r),patternResearch:patternResearch(rows,r)});
+   results.push({period:p,status:'PROVISIONAL',source:chosen.selected.provider,grade:chosen.grade,comparison:chosen.comparison,sourceGate,diagnostics,...derived,lastOHLC,marketState:marketState(rows,r),patternResearch:patternResearch(rows,r)});
   }catch(e){results.push({period:p,status:'BLOCKED',reason:'ANALYSIS_FAILED',diagnostics});}
  }
  const daily=results.find(x=>x.period==='D');
@@ -126,13 +120,14 @@ export async function runEquity(input){
   if(daily?.status!=='PROVISIONAL'||(!expectedToday&&latest!==d)){
    r.status='BLOCKED';r.reason='DAILY_INTRADAY_DATE_UNCONFIRMED';
    // Do not expose derived analysis of blocked periods.
-   for(const k of Object.keys(r))if(!['period','status','reason','diagnostics','source','grade','comparison'].includes(k))delete r[k];
+   for(const k of Object.keys(r))if(!['period','status','reason','diagnostics','source','grade','comparison','sourceGate'].includes(k))delete r[k];
   }
  }
- return {version:'equity-1.1-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},formalSignalsEnabled:false,limitations:['Unadjusted prices only; corporate actions not independently verified.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
+ return {version:'equity-1.2-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},formalSignalsEnabled:false,limitations:['Unadjusted prices only; corporate actions not independently verified.','Sina identity is request-scoped, not independently echoed; never accepted alone. All available valid source pairs must pass unchanged thresholds; no majority override.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  await import('./test-equity-transport.mjs');
+ await import('./test-equity-sina.mjs');
  const input=process.env.EQUITY_QUERY_TEXT?.trim()||process.argv.slice(2).join(' ')||JSON.parse(fs.readFileSync('equity-query.json','utf8'));
  const r=await runEquity(input);
  fs.mkdirSync('equity-reports',{recursive:true});fs.writeFileSync('equity-reports/report.json',JSON.stringify(r,null,2));
