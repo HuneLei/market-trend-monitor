@@ -185,7 +185,7 @@ def main():
                 df=api.get_kline_serial(code,p*60,data_length=8000)
                 quote_ms=ms(datetime.fromisoformat(q.datetime).replace(tzinfo=TZ))
                 out["quote"]={"time":q.datetime,"price":float(q.last_price)}
-                data=collect(df,p,session,calendar,quote_ms,float(q.last_price),as_of)
+                data=collect(df,p,session,calendar,quote_ms,float(q.last_price),as_of,window,code)
                 data["aggregation"]=aggregate_check(data.get("rows",[]),minute_rows,expected_minutes,float(q.price_tick))
                 if data.get("status")=="OK" and data.get("missingCount",0)>0:
                     data["status"]="FAILED";data["error"]="HISTORICAL_MISSING_BARS"
