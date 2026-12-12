@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: wide-v2-audit
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   audit:
     runs-on: ubuntu-latest
@@ -32,6 +32,7 @@ jobs:
           key: pip-tqsdk-3.10.6-python3.11-${{ runner.os }}
       - run: python -m pip install 'tqsdk==3.10.6'
       - run: python -m py_compile research-collect.py
+      - run: node --check wide-v2-audit.mjs
       - run: node wide-v2-audit.mjs
         env:
           AUDIT_SYMBOL: ${{ matrix.symbol }}
