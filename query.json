@@ -1,8 +1,11 @@
 {
-  "symbol": "SH2701",
+  "symbol": "MA2701",
   "periods": [
     15,
     60
   ],
-  "requestId": "v06-initial-test"
+  "profile": "QUICK",
+  "backtest": false,
+  "crossCheck": true,
+  "requestId": "ma2701-20261212-on-demand-01"
 }
