@@ -1,0 +1,67 @@
+name: V4.1 Cross-product validation and session diagnostics
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/wide-v2-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: wide-v2-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        symbol: [SN2702, NI2702, SS2702, PB2702, SP2705, AO2705, BR2702, A2705, B2705, CS2705, EG2705, RM2705, OI2705, AP2705, PF2705, IM2703, CF2705, FG2701, MA2701, SR2705, TA2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-tqsdk-3.10.6-python3.11-${{ runner.os }}
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python -m py_compile research-collect.py
+      - run: node wide-v2-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wide-v2-${{ matrix.symbol }}
+          path: wide-v2-results/
+          retention-days: 30
+          if-no-files-found: warn
+  summarize:
+    needs: audit
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wide-v2-*
+          path: wide-v2-artifacts
+      - run: node summarize-wide-v2.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wide-v2-summary
+          path: wide-v2-summary/
+          retention-days: 30
