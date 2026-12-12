@@ -1,4 +1,4 @@
-name: Market Data Test V0.5.2
+name: Market Data Test V0.5.3
 
 on:
   workflow_dispatch:
@@ -35,7 +35,7 @@ jobs:
             unzip -o previous.zip -d previous
           fi
 
-      - name: Market Trend Engine V0.5.2
+      - name: Market Trend Engine V0.5.3
         env:
           ITICK_TOKEN: ${{ secrets.ITICK_TOKEN }}
         run: |
@@ -399,29 +399,63 @@ jobs:
             return d.getUTCDay() >= 1 && d.getUTCDay() <= 5 &&
               endpoints.has(cn(r.ts).slice(11,16));
           }
-          async function discover(prefix) {
-            // Eastmoney candidate quote feed; field mapping must be verified.
-            const market = prefix === 'SH' ? '114' : '113';
-            const found = new Map();
-            let complete = false;
+          const marketCache = new Map();
+          async function retry(url) {
+            let error;
+            for(let i=0;i<3;i++){
+              try{return await request(url);}catch(e){error=e; if(i<2)await new Promise(r=>setTimeout(r,1000*(i+1)));}
+            }
+            throw error;
+          }
+          async function marketRows(market){
+            if(marketCache.has(market))return marketCache.get(market);
+            const found=new Map();
+            let expected=null;
             for(let page=1;page<=30;page++){
               const q=new URLSearchParams({pn:String(page),pz:'100',po:'1',np:'1',fltt:'2',invt:'2',fid:'f12',fs:'m:'+market,fields:'f12,f13,f14,f5,f108,f124'});
-              const raw=await request('https://push2.eastmoney.com/api/qt/clist/get?'+q);
+              const raw=await retry('https://push2.eastmoney.com/api/qt/clist/get?'+q);
               const data=raw?.data;
               const rows=Array.isArray(data?.diff)?data.diff:Object.values(data?.diff??{});
-              console.log('EASTMONEY_DIAGNOSTIC',JSON.stringify({prefix,page,total:data?.total,count:rows.length,sample:rows.slice(0,2)}));
-              if(!Number.isFinite(Number(data?.total))||!rows.length) break;
+              const total=Number(data?.total);
+              console.log('EASTMONEY_DIAGNOSTIC',JSON.stringify({market,page,total,count:rows.length,sample:rows.slice(0,2)}));
+              if(!Number.isInteger(total)||total<=0||!rows.length)throw Error('Empty or invalid market page');
+              if(expected===null)expected=total;
+              if(total!==expected)throw Error('Market total changed during pagination');
               for(const r of rows){
-                const symbol=String(r.f12??'').toUpperCase();
-                if(!new RegExp('^'+prefix+'[0-9]{3,4}$').test(symbol))continue;
-                const position=Number(r.f108),volume=Number(r.f5);
-                if(r.f108==null||r.f5==null||!Number.isFinite(position)||!Number.isFinite(volume)||position<=0||volume<0)continue;
-                found.set(symbol,{symbol,position,volume,quoteTime:r.f124??null});
+                if(!r.f12||String(r.f13)!==market)throw Error('Unexpected market row');
+                const key=String(r.f12).toUpperCase();
+                if(found.has(key))throw Error('Duplicate market row '+key);
+                found.set(key,r);
               }
-              if(page*100>=Number(data.total)){complete=true;break;}
+              if(found.size===expected){const result=[...found.values()];marketCache.set(market,result);return result;}
+              if(found.size>expected)throw Error('Market count exceeds total');
             }
-            const ranked=[...found.values()].sort((a,b)=>b.position-a.position||b.volume-a.volume);
-            if(!complete||!ranked.length)throw Error('Eastmoney contract list unavailable or incomplete');
+            throw Error('Incomplete market pagination');
+          }
+          async function discover(prefix){
+            // 115 is a candidate Zhengzhou market identifier; verify returned names.
+            const market=prefix==='SH'?'115':'113';
+            const rows=await marketRows(market);
+            const ranked=[];
+            for(const r of rows){
+              const code=String(r.f12).toUpperCase();
+              if(!new RegExp('^'+prefix+'[0-9]{3,4}$').test(code))continue;
+              if(prefix==='SH'&&!String(r.f14).includes('烧碱'))throw Error('Unexpected SH instrument name');
+              const position=Number(r.f108),volume=Number(r.f5);
+              if(r.f108==null||r.f5==null||!Number.isFinite(position)||!Number.isFinite(volume)||position<0||volume<0)throw Error('Invalid candidate quote '+code);
+              // Convert Zhengzhou three-digit year/month into the nearest future decade.
+              let symbol=code;
+              if(code.length===prefix.length+3){
+                const year=new Date(NOW+8*HOUR).getUTCFullYear();
+                const digit=Number(code[prefix.length]);
+                let y=Math.floor(year/10)*10+digit;
+                if(y<year-1)y+=10;
+                symbol=prefix+String(y).slice(-2)+code.slice(-2);
+              }
+              ranked.push({symbol,providerSymbol:code,position,volume,quoteTime:r.f124??null});
+            }
+            ranked.sort((a,b)=>b.position-a.position||b.volume-a.volume||a.symbol.localeCompare(b.symbol));
+            if(!ranked.length||ranked[0].position<=0)throw Error('No eligible candidate contracts');
             return ranked;
           }
           async function futures(prefix){
@@ -431,7 +465,7 @@ jobs:
               contractCandidates.push({prefix,ranked});
               const chosen=ranked[0]??{symbol:prefix+'0'};
               const symbol=chosen.symbol;
-              const raw=await request(BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type=60');
+              const raw=await retry(BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type=60');
               const rows=normalize(raw);
               const eligible=rows.filter(r=>r.ts+HOUR<=NOW);
               const sessionMismatchCount=eligible.filter(r=>!sessionCandidate(r)).length;
@@ -454,7 +488,7 @@ jobs:
                 ...report,fingerprint};
               results.push(result);
               // Only store provisional test state; never overwrite with stale/regressed data.
-              if(!stale&&!regressed&&!duplicate) next[prefix]=result;
+              if(!stale&&!regressed&&!duplicate&&(!old||ranked.length||old.contractSource==='Sina continuous fallback')) next[prefix]=result;
             } catch(e){results.push({prefix,status:'FAILED',productionEligible:false,error:e.message});}
           }
           for(const prefix of ['RU','FU','SH']) await futures(prefix);
@@ -536,9 +570,10 @@ jobs:
           console.log('MARKET_REPORT_BEGIN');
 
           console.log(JSON.stringify({
-            version: '0.5.2',
+            version: '0.5.3',
             generatedAt: new Date().toISOString(),
             mode: 'validation_only',
+            restoredStateKeys: Object.keys(previous),
             productionReady: false,
             results,
             contractCandidates
