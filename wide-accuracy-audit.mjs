@@ -17,7 +17,7 @@ try{
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
 const models=['V4_DIRECTION','PRIOR_BAR','ALWAYS_FLAT','ALWAYS_UP','ALWAYS_DOWN','STRUCTURE','STATE_GATED','EFFICIENCY_GATED','STRUCTURE_EMA_AGREE','PULLBACK_CONTEXT'];
 const folds=[['development',.3,.5],['validation1',.5,.65],['validation2',.65,.8],['test',.8,1]];
-const blank=()=>({total:0,active:0,hits:0,conditionalN:0,conditionalHits:0,neutralHits:0,up:0,down:0,flat:0,barrierN:0,barrierWin:0,barrierLoss:0,barrierBoth:0,barrierTimeout:0,benchmarkPriorHits:0,benchmarkUpHits:0,benchmarkDownHits:0,benchmarkFlatHits:0});
+const blank=()=>({total:0,active:0,hits:0,conditionalN:0,conditionalHits:0,neutralHits:0,up:0,down:0,flat:0,barrierN:0,barrierWin:0,barrierLoss:0,barrierBoth:0,barrierTimeout:0,benchmarkPriorHits:0,benchmarkPriorConditionalHits:0,benchmarkUpHits:0,benchmarkDownHits:0,benchmarkFlatHits:0,correctActive:0});
 const safeRatio=(a,b)=>b?+(a/b).toFixed(5):null;
 function decisions(r,state,bar){
  const direction=r.direction,bias=r.structureBias,prev=Math.sign(bar.close-bar.open),trending=['STRONG_BULL','STRONG_BEAR','BULL_CHANNEL','BEAR_CHANNEL'].includes(state.state);
@@ -37,14 +37,14 @@ function record(s,p,y,prior,rows,i,h,atr){
  s.total++;s.up+=+(y===1);s.down+=+(y===-1);s.flat+=+(y===0);
  s.hits+=+(p===y);
  if(p===0){s.neutralHits+=+(y===0);return;}
- s.active++;s.benchmarkPriorHits+=+(prior===y);s.benchmarkUpHits+=+(y===1);s.benchmarkDownHits+=+(y===-1);s.benchmarkFlatHits+=+(y===0);
- if(y!==0){s.conditionalN++;s.conditionalHits+=+(p===y);}
+ s.active++;s.correctActive+=+(p===y);s.benchmarkPriorHits+=+(prior===y);s.benchmarkUpHits+=+(y===1);s.benchmarkDownHits+=+(y===-1);s.benchmarkFlatHits+=+(y===0);
+ if(y!==0){s.conditionalN++;s.conditionalHits+=+(p===y);s.benchmarkPriorConditionalHits+=+(prior===y);}
  s.barrierN++;s['barrier'+barrier(rows,i,h,p,atr)]++;
 }
 const result={schema:'wide-v1',symbol,stage:data.stage,error:data.error??null,periods:[],modelIds:models,method:'Fixed 300-bar maximum causal warmup; chronological 30-50/50-65/65-80/80-100 percent folds; horizon labels may not cross fold boundaries; stride=horizon; +/-0.5 current ATR neutral band; zero is neutral/abstention; barriers +/-1 current ATR from decision close, both-hit ambiguous, not executable returns. Same contract and overlapping timeframes not independent. No parameter fitting or promotion.'};
 for(const period of periods){
  const d=(data.periods??[]).find(x=>x.period===period);
- if(!d||d.status!=='OK'||d.aggregation?.latest==='MISMATCH'||d.aggregation?.latest==='INCOMPLETE'||d.aggregation?.mismatch>0||d.aggregation?.comparable<10){
+ if(!d||d.status!=='OK'||d.aggregation?.latest==='MISMATCH'||d.aggregation?.latest==='INCOMPLETE'||d.aggregation?.mismatch>0||!(d.aggregation?.comparable>=10)){
   result.periods.push({period,status:'BLOCKED',error:d?.error??'AGGREGATION_UNVERIFIED',aggregation:d?.aggregation??null});continue;
  }
  const rows=d.rows;
