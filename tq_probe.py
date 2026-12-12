@@ -1,5 +1,6 @@
 """Read-only TqSdk validation; never print credentials or raw SDK exceptions."""
-import json, math, os, time
+import json, math, os, time, re, socket, ssl
+from importlib.metadata import version
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from tqsdk import TqApi, TqAuth
@@ -10,12 +11,59 @@ out={"provider":"TqSdk","stage":"AUTH","cases":[],"authenticated":False}
 dest=Path(os.environ["TQ_RESULT_PATH"])
 def save():
     dest.write_text(json.dumps(out,ensure_ascii=False,allow_nan=False),encoding="utf-8")
+def diagnose(exc):
+    msg=str(exc).lower()
+    status_match=re.search(r"用户权限认证失败\s*\(\s*(\d{3})",msg)
+    status=int(status_match.group(1)) if status_match else getattr(getattr(exc,"response",None),"status_code",None)
+    if not isinstance(status,int) or not 100<=status<=599: status=None
+    # Emit only allowlisted categories and HTTP status; never emit server body or token.
+    if any(k in msg for k in ("invalid user credentials","用户名或密码错误","账号或密码错误","用户名或密码不正确","账号密码错误","invalid username or password")):
+        code="INVALID_CREDENTIALS"
+    elif any(k in msg for k in ("account is not fully set up","account disabled","account is disabled","email not verified","未激活","账号禁用","账户禁用","未验证邮箱")):
+        code="ACCOUNT_ACTIVATION_OR_DISABLED"
+    elif status==429: code="RATE_LIMIT"
+    elif status is not None and status>=500: code="AUTH_SERVICE_ERROR"
+    elif any(k in msg for k in ("不支持查看","不支持交易","需要购买","permission denied","insufficient_scope","权限不足","授权到期")):
+        code="ENTITLEMENT_DENIED"
+    elif any(k in msg for k in ("certificate verify failed","sslerror","tls","certificate")): code="TLS_ERROR"
+    elif any(k in msg for k in ("name resolution","getaddrinfo","nameresolutionerror","failed to resolve")): code="DNS_ERROR"
+    elif isinstance(exc,TimeoutError) or any(k in msg for k in ("timeout","timed out","超时")): code="TIMEOUT"
+    elif any(k in msg for k in ("connection","连接失败","连接断开")): code="CONNECTION_ERROR"
+    elif status in (401,403): code="AUTH_REJECTED_UNSPECIFIED"
+    elif status==400: code="AUTH_BAD_REQUEST"
+    elif "invalid_grant" in msg: code="INVALID_GRANT_UNSPECIFIED"
+    elif any(k in msg for k in ("认证","登录失败","authentication","unauthorized","password","密码")): code="AUTH_OTHER"
+    else: code="OTHER_ERROR"
+    return {"code":code,"httpStatus":status,"exceptionClass":type(exc).__name__}
 def category(exc):
-    message=str(exc).lower()
-    if any(k in message for k in ("password","authentication","unauthorized","密码","认证","登录失败")): return "AUTH_OR_PERMISSION"
-    if any(k in message for k in ("timeout","timed out","超时","connection","连接")): return "NETWORK_OR_TIMEOUT"
-    if any(k in message for k in ("权限","permission","授权")): return "PERMISSION"
-    return type(exc).__name__
+    return diagnose(exc)["code"]
+def secret_checks():
+    u=os.environ.get("TQ_USERNAME","");p=os.environ.get("TQ_PASSWORD","")
+    return {"usernamePresent":bool(u),"passwordPresent":bool(p),"usernameOuterWhitespace":u!=u.strip(),"passwordOuterWhitespace":p!=p.strip(),"usernameLooksLikePhone":bool(re.fullmatch(r"(?:\+86)?1\d{10}",u))}
+def self_test():
+    cases=[
+      ("用户权限认证失败 (403, {'error_description':'用户名或密码错误'})","INVALID_CREDENTIALS",403),
+      ("用户权限认证失败 (400, {'error_description':'Account is not fully set up'})","ACCOUNT_ACTIVATION_OR_DISABLED",400),
+      ("用户权限认证失败 (403, {'error':'unknown'})","AUTH_REJECTED_UNSPECIFIED",403),
+      ("用户权限认证失败 (429, {})","RATE_LIMIT",429),
+      ("您的账户不支持查看行情数据，需要购买后才能使用","ENTITLEMENT_DENIED",None),
+      ("certificate verify failed","TLS_ERROR",None),
+      ("connection timed out","TIMEOUT",None)]
+    return all((d:=diagnose(Exception(m)))["code"]==c and d["httpStatus"]==h for m,c,h in cases)
+class DiagnosticAuth(TqAuth):
+    def login(self):
+        out["stage"]="SDK_LOGIN"
+        save()
+        try:
+            result=super().login()
+        except Exception as e:
+            out["authDiagnostic"]=diagnose(e)
+            save()
+            raise
+        out["authenticated"]=True
+        out["stage"]="SDK_SESSION_SETUP"
+        save()
+        return result
 def local(ns):
     return datetime.fromtimestamp(ns/1e9,TZ).strftime("%Y-%m-%d %H:%M:%S")
 def collect(df,p):
@@ -43,9 +91,20 @@ api=None
 try:
     if not os.environ.get("TQ_USERNAME") or not os.environ.get("TQ_PASSWORD"):
         out["stage"]="MISSING_SECRETS";save();raise SystemExit(2)
-    api=TqApi(auth=TqAuth(os.environ["TQ_USERNAME"],os.environ["TQ_PASSWORD"]),disable_print=True)
+    out["sdkVersion"]=version("tqsdk")
+    out["diagnosticTestsPassed"]=self_test()
+    out["secretChecks"]=secret_checks()
+    save()
+    if not out["diagnosticTestsPassed"]: raise RuntimeError("Diagnostic self-test failure")
+    auth=DiagnosticAuth(os.environ["TQ_USERNAME"],os.environ["TQ_PASSWORD"])
+    api=TqApi(auth=auth,disable_print=True)
     out["authenticated"]=True
     out["stage"]="MARKET_DATA"
+    try:
+        expiry=auth.expire_datetime
+        out["entitlement"]={"expiresAt":expiry.isoformat(),"expired":expiry<datetime.now(expiry.tzinfo)}
+    except Exception as e:
+        out["entitlementError"]=diagnose(e)
     save()
     for symbol,code in CASES.items():
         case={"symbol":symbol,"providerSymbol":code,"periods":[]}
@@ -65,7 +124,7 @@ try:
     out["stage"]="COMPLETE"
     save()
 except Exception as e:
-    out["stage"]="FAILED";out["error"]=category(e);save()
+    out["failedStage"]=out["stage"];out["stage"]="FAILED";out["error"]=category(e);out["diagnostic"]=diagnose(e);save()
 finally:
     if api is not None:
         try: api.close()
