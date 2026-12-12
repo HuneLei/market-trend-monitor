@@ -1,4 +1,4 @@
-name: V3.2 Multi-contract Research
+name: V4.0 Multi-contract Research
 on:
   workflow_dispatch:
   push:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -37,6 +37,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-tqsdk-3.10.6-python3.11-${{ runner.os }}
       - run: python -m pip install 'tqsdk==3.10.6'
       - run: python -m py_compile tq_collect.py
       - run: node analyze.mjs
