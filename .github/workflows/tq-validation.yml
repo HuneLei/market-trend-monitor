@@ -1,9 +1,10 @@
-name: V3.1 TqSdk read-only verification
+name: V3.1.1 TqSdk authentication diagnostic
 on:
   workflow_dispatch:
   push:
     paths:
       - .github/workflows/tq-validation.yml
+      - tq_probe.py
 permissions:
   contents: read
 jobs:
@@ -19,6 +20,7 @@ jobs:
         with:
           node-version: '22'
       - run: python -m pip install 'tqsdk>=3,<4'
+      - run: python -m py_compile tq_probe.py
       - name: Read-only TqSdk probe
         env:
           TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
