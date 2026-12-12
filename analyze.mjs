@@ -199,6 +199,44 @@ function selfTestSessions(){
  if(Object.values(tests).some(v=>!v))throw Error('Session test failed '+JSON.stringify(tests));return tests;
 }
 
+// V2.3 research-only structural zones. Fixed ATR-scaled width, no chained expansion.
+function buildZones(highs,lows,atrValue){
+ const points=[...highs.slice(-8).map(p=>({...p,kind:'HIGH'})),...lows.slice(-8).map(p=>({...p,kind:'LOW'}))].sort((a,b)=>a.price-b.price);
+ const width=atrValue*.25, groups=[];
+ for(const p of points){
+  const g=groups.at(-1);
+  if(g&&p.price-g[0].price<=width)g.push(p);else groups.push([p]);
+ }
+ return groups.map(g=>({low:g[0].price,high:g.at(-1).price,center:round(g.reduce((a,b)=>a+b.price,0)/g.length),touches:new Set(g.map(p=>p.ts)).size,highTouches:g.filter(p=>p.kind==='HIGH').length,lowTouches:g.filter(p=>p.kind==='LOW').length,lastTouch:Math.max(...g.map(p=>p.ts))}));
+}
+function structuralObstacle(valid,entry,d){
+ if(!d)return null;
+ const candidates=valid.flatMap(r=>(r.zones??[]).filter(z=>d===1?z.high>=entry:z.low<=entry).map(z=>({period:r.period,...z,edge:d===1?Math.max(entry,z.low):Math.min(entry,z.high)})));
+ candidates.sort((a,b)=>d*(a.edge-b.edge)||b.period-a.period||b.touches-a.touches);
+ return candidates[0]??null;
+}
+function chooseStop(trigger,d,entry,model){
+ const pivot=d===1?trigger.structure.confirmedLow:d===-1?trigger.structure.confirmedHigh:null;
+ if(!d)return {pivot:null,stop:null,basis:'NONE'};
+ const buffer=trigger.atr14*.1;
+ if(model==='ZONES_RESEARCH'){
+  const pullback=d===1?trigger.patterns.some(x=>['H1_CANDIDATE','H2_CANDIDATE','BULL_RETEST_CANDIDATE'].includes(x)):trigger.patterns.some(x=>['L1_CANDIDATE','L2_CANDIDATE','BEAR_RETEST_CANDIDATE'].includes(x));
+  const local=d===1?trigger.localRisk?.low:trigger.localRisk?.high;
+  if(pullback&&Number.isFinite(local)&&d*(entry-local)>=trigger.atr14*.5&&Number.isFinite(pivot)&&d*(entry-local)<d*(entry-pivot)){
+   return {pivot:local,stop:round(local-d*buffer),basis:'THREE_BAR_PULLBACK_EXTREME_RESEARCH'};
+  }
+ }
+ return Number.isFinite(pivot)&&d*(entry-pivot)>0?{pivot,stop:round(pivot-d*buffer),basis:'CONFIRMED_SWING'}:{pivot:null,stop:null,basis:'NONE'};
+}
+function selfTestZones(){
+ const p=(price,ts)=>({price,ts});
+ const zones=buildZones([p(100,1),p(102,2),p(104,3)],[p(101,4)],8);
+ const a=structuralObstacle([{period:60,zones}],99,1),b=structuralObstacle([{period:60,zones}],101,-1);
+ const t={atr14:10,structure:{confirmedLow:80,confirmedHigh:120},patterns:['H2_CANDIDATE'],localRisk:{low:94,high:103}};
+ const tests={noChaining:zones.length===2,clusterTouches:zones[0].touches===3,nearestEdge:a?.edge===100,insideZoneBlocks:b?.edge===101,unknownNotInfinite:structuralObstacle([{period:60,zones}],110,1)===null,localStop:chooseStop(t,1,100,'ZONES_RESEARCH').stop===93,baselineStop:chooseStop(t,1,100,'BASELINE').stop===79,tooTightFallback:chooseStop({...t,localRisk:{low:99}},1,100,'ZONES_RESEARCH').stop===79};
+ if(Object.values(tests).some(v=>!v))throw Error('Zone tests failed '+JSON.stringify(tests));return tests;
+}
+
 function analyze(rows) {
   if (rows.length < 100) {
     throw new Error('Insufficient candles');
@@ -314,6 +352,8 @@ function analyze(rows) {
     direction, structureBias:bias, structureConfidence:confidence, swingVotes:{highs:hv,lows:lv}, phase, patterns,
     patternStatus:'heuristic candidates; pullback attempts are approximate, not textbook confirmation',
 
+    zones:buildZones(highs,lows,atr14),
+    localRisk:{low:Math.min(...rows.slice(-3).map(r=>r.low)),high:Math.max(...rows.slice(-3).map(r=>r.high))},
     supportCandidates: supports,
     resistanceCandidates: resistances,
 
@@ -361,7 +401,7 @@ function selfTestAlignment(){
  return tests;
 }
 
-function assessOpportunity(results) {
+function assessOpportunity(results,model='BASELINE') {
   const valid=results.filter(r=>r.status==='PROVISIONAL').sort((a,b)=>b.period-a.period);
   const main=valid[0], trigger=valid.at(-1);
   if(!main||!trigger||valid.length!==results.length) return {status:'BLOCKED',direction:'UNKNOWN',score:null,blockers:['DATA_UNAVAILABLE_OR_STALE'],plan:null};
@@ -372,11 +412,13 @@ function assessOpportunity(results) {
   const dataVerified=valid.every(r=>r.productionEligible===true&&r.timestampSemanticsVerified===true&&r.sessionVerified===true&&r.calendarVerified===true&&r.contractIdentityVerified===true);
   const extension=Math.max(...valid.map(r=>Math.abs(r.distanceFromEMA_ATR)));
   const highExtension=extension>=2.5;
-  const entry=trigger.lastOHLC.close, pivot=d===1?trigger.structure.confirmedLow:d===-1?trigger.structure.confirmedHigh:null;
-  const stop=Number.isFinite(pivot)&&d*(entry-pivot)>0?round(pivot-d*trigger.atr14*.1):null;
+  const entry=trigger.lastOHLC.close;
+  const {pivot,stop,basis}=chooseStop(trigger,d,entry,model);
   const risk=stop===null?null:round(d*(entry-stop));
   const obstacles=[...new Set(valid.flatMap(r=>d===1?r.resistanceCandidates:d===-1?r.supportCandidates:[]))].filter(p=>d*(p-entry)>0).sort((a,b)=>d*(a-b));
-  const obstacle=obstacles[0]??null;
+  const microObstacle=obstacles[0]??null;
+  const zone=model==='ZONES_RESEARCH'?structuralObstacle(valid,entry,d):null;
+  const obstacle=model==='ZONES_RESEARCH'?(zone?.edge??null):microObstacle;
   const roomR=risk>0&&obstacle!==null?round(d*(obstacle-entry)/risk):null;
   const bar=trigger.lastOHLC;
   const range=bar.high-bar.low;
@@ -403,7 +445,7 @@ function assessOpportunity(results) {
   if(!(risk>0))blockers.push('NO_STRUCTURE_STOP');
   if(roomR===null||roomR<2)blockers.push('ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN');
   if(score<80)blockers.push('QUALITY_BELOW_80');
-  return {status:blockers.length?'BLOCKED':'RULE_CANDIDATE',direction:d===1?'LONG':d===-1?'SHORT':'NEUTRAL',mainPeriod:main.period,triggerPeriod:trigger.period,alignment:aligned?'ALIGNED':multi?'NOT_ALIGNED':'SINGLE_PERIOD',timeAligned,dataVerified,highExtension,maxExtensionATR:extension,score,scoreBreakdown:breakdown,grade:score>=90?'A+':score>=80?'A':score>=70?'B':score>=60?'C':'D',blockers,plan:risk>0?{status:'ILLUSTRATIVE_ONLY',entryReference:entry,stopReference:stop,structurePivot:pivot,riskPoints:risk,nearestKnownObstacle:obstacle,roomToObstacleR:roomR,targets:[1,2,3].map(r=>({r,price:round(entry+d*r*risk)})),note:'Hypothetical close reference, not an executable order; tick size, slippage, fees, calendar and candle closure are not verified.'}:null};
+  return {model,status:blockers.length?'BLOCKED':'RULE_CANDIDATE',direction:d===1?'LONG':d===-1?'SHORT':'NEUTRAL',mainPeriod:main.period,triggerPeriod:trigger.period,alignment:aligned?'ALIGNED':multi?'NOT_ALIGNED':'SINGLE_PERIOD',timeAligned,dataVerified,highExtension,maxExtensionATR:extension,score,scoreBreakdown:breakdown,grade:score>=90?'A+':score>=80?'A':score>=70?'B':score>=60?'C':'D',blockers,plan:risk>0?{status:'ILLUSTRATIVE_ONLY',entryReference:entry,stopReference:stop,structurePivot:pivot,stopBasis:basis,riskPoints:risk,nearestKnownObstacle:obstacle,microObstacle,structuralZone:zone,roomToObstacleR:roomR,targets:[1,2,3].map(r=>({r,price:round(entry+d*r*risk)})),note:'Hypothetical close reference, not an executable order; tick size, slippage, fees, calendar and candle closure are not verified.'}:null};
 }
 function selfTestOpportunity(){
   const base={status:'PROVISIONAL',direction:-1,structureBias:-1,structureConfidence:75,structure:{confirmedHigh:110,confirmedLow:90},lastOHLC:{ts:1000000,open:103,high:104,low:99,close:100},atr14:2,distanceFromEMA_ATR:-3,patterns:[],supportCandidates:[99],resistanceCandidates:[110]};
@@ -427,6 +469,8 @@ function backtest(history,options={}){
   const periods=Object.keys(history).map(Number).sort((a,b)=>b-a);
   if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
   const p=periods.at(-1), rows=history[p], gap=p*60000;
+  const model=options.model??'BASELINE';
+  const nearMisses=[];
   const maxHold=20, trades=[], rejects={}, scoreHistogram={}, gatePassCounts={}, exclusiveRejects={}; let maxScore=null, eligibleBeforeScore=0; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
   const costR=options.costR??0.1; // sensitivity assumption, not broker fee estimate
   if(!Number.isFinite(costR)||costR<0||costR>1)throw Error('Invalid backtest costR');
@@ -441,13 +485,13 @@ function backtest(history,options={}){
     });
     if(snapshots.some(x=>!x)){i++;continue;}
     evaluated++;
-    const opp=assessOpportunity(snapshots);
+    const opp=assessOpportunity(snapshots,model);
     const score=opp.score;
     if(Number.isFinite(score)){const bucket=Math.floor(score/10)*10;scoreHistogram[bucket]=(scoreHistogram[bucket]??0)+1;maxScore=maxScore===null?score:Math.max(maxScore,score);}
     const gates=opp.blockers.filter(x=>x!=='DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
     if(!gates.some(g=>g!=='QUALITY_BELOW_80'))eligibleBeforeScore++;
     for(const gate of ['PERIOD_TIMESTAMPS_MISMATCH','DIRECTION_NOT_ALIGNED','HIGH_EMA_EXTENSION_CHASE_RISK','NO_QUALIFIED_DIRECTIONAL_SIGNAL','NO_STRUCTURE_STOP','ROOM_TO_NEAREST_KNOWN_LEVEL_BELOW_2R_OR_UNKNOWN','QUALITY_BELOW_80'])if(!gates.includes(gate))gatePassCounts[gate]=(gatePassCounts[gate]??0)+1;
-    if(gates.length===1)exclusiveRejects[gates[0]]=(exclusiveRejects[gates[0]]??0)+1;
+    if(gates.length===1){exclusiveRejects[gates[0]]=(exclusiveRejects[gates[0]]??0)+1;if(nearMisses.length<20)nearMisses.push({time:rows[i].time,score:opp.score,direction:opp.direction,gate:gates[0],roomR:opp.plan?.roomToObstacleR??null,stopBasis:opp.plan?.stopBasis??null});}
     if(gates.length){for(const g of gates)reject(g);i++;continue;}
     signals++;
     // Allow a full extra trigger interval so entry cannot precede decision
@@ -470,7 +514,7 @@ function backtest(history,options={}){
   }
   const wins=trades.filter(t=>t.netR>0).length, losses=trades.filter(t=>t.netR<0).length;
   const grossWin=trades.reduce((s,t)=>s+Math.max(0,t.netR),0),grossLoss=trades.reduce((s,t)=>s+Math.max(0,-t.netR),0);
-  return {status:'RESEARCH_ONLY',periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only end-label hypothesis; live closure assumptions and verification gate unchanged; other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
+  return {status:'RESEARCH_ONLY',model,nearMisses,periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,scoreHistogram,maxScore,eligibleBeforeScore,gatePassCounts,exclusiveRejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only end-label hypothesis; live closure assumptions and verification gate unchanged; other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
 }
 function selfTestReplay(){
   const b={open:100,high:120,low:90,close:110};
@@ -543,12 +587,15 @@ const selfTests=selfTestOpportunity();
 const opportunity=assessOpportunity(results);
 const replayTests=selfTestReplay();
 const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR});
+const zoneTests=selfTestZones();
+const experimentalOpportunity=assessOpportunity(results,'ZONES_RESEARCH');
+const experimentalReplay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR,model:'ZONES_RESEARCH'});
 const newsTests=selfTestNews();
 const fundamentals=await fundamentalEvidence(symbol,query.fundamentals===true);
 const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'2.2',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,sessions,aggregation,opportunity,replay,fundamentals,results},null,2));
+console.log(JSON.stringify({version:'2.3',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
