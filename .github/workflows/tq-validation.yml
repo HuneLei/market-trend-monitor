@@ -1,0 +1,40 @@
+name: V3.1 TqSdk read-only verification
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/tq-validation.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install 'tqsdk>=3,<4'
+      - name: Read-only TqSdk probe
+        env:
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+          TQ_RESULT_PATH: ${{ runner.temp }}/tq-probe-private.json
+        run: |
+          set +e
+          timeout 180s python tq_probe.py > "$RUNNER_TEMP/tq-sdk-private.log" 2>&1
+          code=$?
+          echo "Collector exit code: $code"
+          rm -f "$RUNNER_TEMP/tq-sdk-private.log"
+          if [ ! -s "$TQ_RESULT_PATH" ]; then
+            echo "TqSdk collector stopped before safe result was written."
+            exit 1
+          fi
+          node tq-probe-report.mjs
+          result=$?
+          rm -f "$TQ_RESULT_PATH"
+          if [ "$code" -ne 0 ] || [ "$result" -ne 0 ]; then exit 1; fi
