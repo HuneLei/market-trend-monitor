@@ -1,0 +1,81 @@
+name: V5.1 expanded shadow verification
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v51-wide-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: v51-wide-audit
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify frozen production and research sources
+        run: git diff --exit-code 02d593ada3a70e24f717957fadeaf3c9ed0f14db HEAD -- analyze.mjs tq_collect.py price-action-v4.mjs price-action-v43.mjs price-action-v44.mjs price-action-v45.mjs price-action-v46.mjs price-action-v47.mjs price-action-v51-shadow.mjs v51-shadow-audit.mjs .github/workflows/on-demand.yml
+      - run: node --check v51-wide-audit.mjs
+      - run: node --check summarize-v51-wide.mjs
+      - run: node test-v51-shadow.mjs
+      - run: node test-v51-wide.mjs
+  audit:
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        symbol: [BR2702, M2705, NI2702, I2705, CF2705, SP2705, SA2705, Y2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python -m py_compile tq_collect.py
+      - run: node v51-wide-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v51-wide-${{ matrix.symbol }}
+          path: v51-wide-results/
+          retention-days: 14
+          if-no-files-found: warn
+  summarize:
+    needs: [self-test, audit]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: v51-wide-*
+          path: v51-wide-artifacts
+      - run: node summarize-v51-wide.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v51-wide-summary
+          path: v51-wide-summary/
+          retention-days: 14
