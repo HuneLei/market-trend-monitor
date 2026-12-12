@@ -1,4 +1,4 @@
-name: Market Data Test V0.4
+name: Market Data Test V0.5
 
 on:
   workflow_dispatch:
@@ -8,6 +8,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: market-test-state
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -19,12 +24,24 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Market Trend Engine V0.4
+      - name: Restore previous state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p previous
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=market-state&per_page=100" --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > previous.zip
+            unzip -o previous.zip -d previous
+          fi
+
+      - name: Market Trend Engine V0.5
         env:
           ITICK_TOKEN: ${{ secrets.ITICK_TOKEN }}
         run: |
           node --input-type=module <<'JS'
 
+          import fs from 'node:fs';
           const NOW = Date.now();
           const HOUR = 3600000;
 
@@ -370,91 +387,76 @@ jobs:
           }
 
           const results = [];
-
-          async function futures(symbol) {
-            try {
-              const url =
-                BASE +
-                'InnerFuturesNewService.getFewMinLine' +
-                '?symbol=' + symbol + '&type=60';
-
-              const raw = await request(url);
-              const rows = normalize(raw);
-
-              // Conservative provisional filter.
-              const eligible = rows.filter(
-                r => r.ts + HOUR <= NOW
-              );
-
-              const report = analyze(eligible);
-
-              results.push({
-                symbol,
-                source: 'Sina',
-                status: 'PROVISIONAL',
-                productionEligible: false,
-                mainContractVerified: false,
-                sessionVerified: false,
-                timestampSemanticsVerified: false,
-                freshnessVerified: false,
-                staleOver72Hours:
-                  report.ageHours > 72,
-                excludedRecentBars:
-                  rows.length - eligible.length,
-                ...report
-              });
-
-            } catch (e) {
-              results.push({
-                symbol,
-                status: 'FAILED',
-                productionEligible: false,
-                error: e.message
-              });
-            }
-          }
-
-          for (const symbol of ['RU0', 'FU0', 'SH0']) {
-            await futures(symbol);
-          }
-
-          // Actual-contract candidate validation.
-          // These are not automatically selected
-          // as the main contract.
           const contractCandidates = [];
-
-          for (const symbol of [
-            'RU2701', 'RU2705',
-            'FU2701', 'FU2705',
-            'SH2701', 'SH2705'
-          ]) {
-            try {
-              const url =
-                BASE +
-                'InnerFuturesNewService.getFewMinLine' +
-                '?symbol=' + symbol + '&type=60';
-
-              const raw = await request(url);
-              const rows = normalize(raw).filter(
-                r => r.ts + HOUR <= NOW
-              );
-
-              contractCandidates.push({
-                symbol,
-                validCount: rows.length,
-                lastTime: rows.at(-1)?.time,
-                lastClose: rows.at(-1)?.close,
-                mainContractVerified: false
-              });
-
-            } catch (e) {
-              contractCandidates.push({
-                symbol,
-                error: e.message
-              });
-            }
+          const previous = fs.existsSync('previous/state.json')
+            ? JSON.parse(fs.readFileSync('previous/state.json','utf8')) : {};
+          const next = {...previous};
+          const quoteBase = 'https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQFuturesData';
+          const cn = ts => new Date(ts + 8*HOUR).toISOString();
+          const endpoints = new Set(['10:00','11:15','14:15','15:00','22:00','23:00']);
+          function sessionCandidate(r) {
+            const d = new Date(r.ts + 8*HOUR);
+            return d.getUTCDay() >= 1 && d.getUTCDay() <= 5 &&
+              endpoints.has(cn(r.ts).slice(11,16));
           }
-
+          async function discover(prefix) {
+            // Discover all listed contracts via the exchange-wide quote list.
+            const node = prefix === 'SH' ? 'czce' : 'shfe';
+            const found = new Map();
+            let complete = false;
+            for(let page=1;page<=30;page++){
+              const q = new URLSearchParams({page:String(page),num:'80',sort:'symbol',asc:'1',node,base:'futures'});
+              const data = await request(quoteBase+'?'+q);
+              if(!Array.isArray(data)) throw Error('Invalid quote list');
+              if(!data.length){complete=true;break;}
+              for(const r of data){
+                const symbol=String(r.symbol??'').toUpperCase();
+                if(!new RegExp('^'+prefix+'[0-9]{3,4}$').test(symbol)) continue;
+                const position=Number(r.position), volume=Number(r.volume);
+                if(r.position==null||r.volume==null||!Number.isFinite(position)||!Number.isFinite(volume)||position<0||volume<0) continue;
+                found.set(symbol,{symbol,position,volume,quoteTime:r.ticktime??r.time??null});
+              }
+              if(data.length<80){complete=true;break;}
+            }
+            const ranked=[...found.values()].sort((a,b)=>b.position-a.position||b.volume-a.volume||a.symbol.localeCompare(b.symbol));
+            if(!complete||!ranked.length||ranked[0].position<=0) throw Error('Incomplete or empty contract universe');
+            return ranked;
+          }
+          async function futures(prefix){
+            try {
+              const ranked=await discover(prefix);
+              contractCandidates.push({prefix,ranked});
+              const chosen=ranked[0];
+              const symbol=chosen.symbol;
+              const raw=await request(BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type=60');
+              const rows=normalize(raw);
+              const eligible=rows.filter(r=>sessionCandidate(r)&&r.ts+HOUR<=NOW);
+              const report=analyze(eligible);
+              const last=report.lastOHLC;
+              const fingerprint=JSON.stringify([symbol,last.ts,last.open,last.high,last.low,last.close]);
+              const old=previous[prefix];
+              const stale=report.ageHours>72;
+              const regressed=old?.symbol===symbol && last.ts<old.lastOHLC.ts;
+              const duplicate=old?.fingerprint===fingerprint;
+              const changed=old ? old.provisionalTrend!==report.provisionalTrend : null;
+              const switched=old ? old.symbol!==symbol : false;
+              const status=stale?'STALE_CANDIDATE':regressed?'REGRESSED':duplicate?'DUPLICATE':'PROVISIONAL';
+              const result={prefix,symbol,source:'Sina',status,productionEligible:false,
+                mainContractVerified:false,selectionRule:'highest reported open interest, then volume',
+                selectedQuote:chosen,sessionVerified:false,timestampSemanticsVerified:false,
+                freshnessVerified:false,calendarVerified:false,
+                excludedBars:rows.length-eligible.length,duplicate,contractSwitched:switched,
+                previousTrend:old?.provisionalTrend??null,trendChanged:switched?null:changed,
+                ...report,fingerprint};
+              results.push(result);
+              // Only store provisional test state; never overwrite with stale/regressed data.
+              if(!stale&&!regressed&&!duplicate) next[prefix]=result;
+            } catch(e){results.push({prefix,status:'FAILED',productionEligible:false,error:e.message});}
+          }
+          for(const prefix of ['RU','FU','SH']) await futures(prefix);
+          fs.mkdirSync('output',{recursive:true});
+          fs.writeFileSync('output/state.json',JSON.stringify(next,null,2));
+          
           // Optional spot-gold provider.
           async function gold() {
             const token = process.env.ITICK_TOKEN;
@@ -530,7 +532,7 @@ jobs:
           console.log('MARKET_REPORT_BEGIN');
 
           console.log(JSON.stringify({
-            version: '0.4',
+            version: '0.5',
             generatedAt: new Date().toISOString(),
             mode: 'validation_only',
             productionReady: false,
@@ -541,3 +543,9 @@ jobs:
           console.log('MARKET_REPORT_END');
 
           JS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: market-state
+          path: output/state.json
+          retention-days: 30
