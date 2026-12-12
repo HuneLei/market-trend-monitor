@@ -1,0 +1,73 @@
+name: V4.9 cross-product stability research
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v49-stability-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: v49-stability-audit
+  cancel-in-progress: true
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node test-v49-stability.mjs
+      - run: node test-v48-replay.mjs
+      - run: node test-v47-risk.mjs
+      - run: node --check v49-stability-audit.mjs
+  audit:
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        symbol: [NI2702, SN2702, SP2705, BR2702, M2705, Y2705, I2705, PP2705, CF2705, SR2705, JD2705, SA2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python contract_history.py
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: node v49-stability-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v49-${{ matrix.symbol }}
+          path: v49-results/
+          retention-days: 30
+          if-no-files-found: warn
+  summarize:
+    needs: audit
+    if: always() && needs.audit.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v49-*
+          path: v49-artifacts
+      - run: node summarize-v49-stability.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v49-summary
+          path: v49-summary/
+          retention-days: 30
