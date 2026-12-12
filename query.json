@@ -1,5 +1,5 @@
 {
-  "symbol": "AL2705",
+  "symbol": "RU2705",
   "periods": [
     15,
     60
@@ -7,5 +7,5 @@
   "profile": "QUICK",
   "backtest": false,
   "crossCheck": true,
-  "requestId": "al2705-v32-on-demand-20261212"
+  "requestId": "ru2705-v40-on-demand-20261212"
 }
