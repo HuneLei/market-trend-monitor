@@ -127,7 +127,7 @@ export async function runEquity(input){
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  await import('./test-equity-transport.mjs');
- await import('./test-equity-sina.mjs');
+ (await import('./test-equity-sina.mjs')).runSinaTests({compareOHLC,validateRows,sessionEnds});
  const input=process.env.EQUITY_QUERY_TEXT?.trim()||process.argv.slice(2).join(' ')||JSON.parse(fs.readFileSync('equity-query.json','utf8'));
  const r=await runEquity(input);
  fs.mkdirSync('equity-reports',{recursive:true});fs.writeFileSync('equity-reports/report.json',JSON.stringify(r,null,2));
