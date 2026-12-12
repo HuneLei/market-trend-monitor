@@ -1,0 +1,67 @@
+name: Wide historical accuracy research
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/wide-accuracy-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: wide-accuracy-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        symbol: [RU2705, AL2705, SH2701, AU2702, FU2701, MA2701, FG2701, CU2702, ZN2702, AG2702, RB2705, HC2705, BU2702, SC2702, LU2702, NR2702, M2705, Y2705, P2705, I2705, JM2705, PP2705, L2705, V2705, C2705, CF2705, TA2705, SR2705, IF2703, IC2703, SI2705, LC2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-tqsdk-3.10.6-python3.11-${{ runner.os }}
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python -m py_compile research-collect.py
+      - run: node wide-accuracy-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wide-${{ matrix.symbol }}
+          path: wide-results/
+          retention-days: 30
+          if-no-files-found: warn
+  summarize:
+    needs: audit
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wide-*
+          path: wide-artifacts
+      - run: node summarize-wide-audit.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wide-summary
+          path: wide-summary/
+          retention-days: 30
