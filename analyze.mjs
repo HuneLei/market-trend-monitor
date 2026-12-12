@@ -41,22 +41,25 @@ function validate(rows) {
   ).values()].sort((a, b) => a.ts - b.ts);
 }
 
-function normalize(data) {
+function normalize(data,{quarantineFutureTail=false}={}) {
   if (!Array.isArray(data)) throw Error('Unexpected data schema');
-  const seen=new Map(); let duplicates=0,invalid=0; const invalidExamples=[];
+  const seen=new Map(); let duplicates=0,invalid=0; const invalidExamples=[],quarantined=[];
   for(const r of data){
     const v=Array.isArray(r)?r:[r.d??r.datetime??r.date,r.o??r.open,r.h??r.high,r.l??r.low,r.c??r.close];
     const time=String(v[0]??'');
     const ts=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)?Date.parse(time.replace(' ','T')+'+08:00'):NaN;
     const [open,high,low,close]=v.slice(1,5).map(Number);
     const reason=!Number.isFinite(ts)?'INVALID_TIMESTAMP':ts>NOW?'FUTURE_TIMESTAMP':![open,high,low,close].every(x=>Number.isFinite(x)&&x>0)?'INVALID_PRICE':high<Math.max(open,close,low)||low>Math.min(open,close)?'OHLC_INCONSISTENT':null;
+    if(reason==='FUTURE_TIMESTAMP'&&quarantineFutureTail&&[open,high,low,close].every(x=>Number.isFinite(x)&&x>0)&&high>=Math.max(open,close,low)&&low<=Math.min(open,close)){quarantined.push({time,ts,open,high,low,close,reason});continue;}
     if(reason){invalid++;if(invalidExamples.length<3)invalidExamples.push({time,reason,open,high,low,close});continue;}
     const bar={time,ts,open,high,low,close};
     if(seen.has(ts)){if(JSON.stringify(seen.get(ts))!==JSON.stringify(bar))throw Error('Conflicting duplicate candle '+time);duplicates++;}
     seen.set(ts,bar);
   }
   if(invalid)throw Error('Invalid candles: '+invalid+' '+JSON.stringify(invalidExamples));
-  return {rows:[...seen.values()].sort((a,b)=>a.ts-b.ts),duplicates,invalid};
+  const rows=[...seen.values()].sort((a,b)=>a.ts-b.ts);
+  if(quarantined.length>1||quarantined.some(r=>r.ts<=rows.at(-1)?.ts||r.ts-NOW>72*3600000))throw Error('Future quarantine outside bounds');
+  return {rows,duplicates,invalid,quarantined};
 }
 
 function ema(values, period = 20) {
@@ -748,6 +751,74 @@ function selfTestChart(){
  if(Object.values(tests).some(v=>!v))throw Error('Chart tests failed');return tests;
 }
 
+// V2.8 calendar reference, limited to 2026. No automatic production approval.
+const calendarSource={SHFE:'https://www.shfe.cn/publicnotice/notice/202512/t20251217_829805.html',CZCE:'https://jrapp.jrqh.com.cn/detail/7573',sessions:'https://www.qh168.com.cn/article?article_id=39914&cat_code=TradingTips'};
+const holidayRanges=[['2026-01-01','2026-01-03'],['2026-02-15','2026-02-23'],['2026-04-04','2026-04-06'],['2026-05-01','2026-05-05'],['2026-06-19','2026-06-21'],['2026-09-25','2026-09-27'],['2026-10-01','2026-10-07']];
+const noNight=new Set(['2026-02-13','2026-04-03','2026-04-30','2026-06-18','2026-09-24','2026-09-30']);
+const marketGroups={RU:113,FU:113,AU:113,SH:115,MA:115,FG:115};
+function localDate(ts){return new Date(ts+8*3600000).toISOString().slice(0,10);}
+function dateTs(day){return Date.parse(day+'T00:00:00+08:00');}
+function tradingDay(day){
+ if(!day.startsWith('2026-'))return null;
+ const wd=new Date(day+'T00:00:00Z').getUTCDay();
+ return wd!==0&&wd!==6&&!holidayRanges.some(([a,b])=>day>=a&&day<=b);
+}
+function expectedSlots(symbol,day,period){
+ const code=symbol.replace(/\d+$/,'');
+ if(!marketGroups[code]||tradingDay(day)!==true)return [];
+ const blocks=[[[540,615],[630,690],[810,900]]];
+ if(!noNight.has(day))blocks.push([[1260,code==='AU'?1590:1380]]);
+ return blocks.flatMap(block=>{const mins=[];for(const [a,b] of block)for(let m=a+1;m<=b;m++)mins.push(m);const out=[];for(let i=0;i<mins.length;i+=period)out.push(dateTs(day)+mins[Math.min(i+period,mins.length)-1]*60000);return out;});
+}
+function calendarAudit(symbol,period,rows){
+ const code=symbol.replace(/\d+$/,'');
+ if(!marketGroups[code])return {status:'UNSUPPORTED_TEMPLATE'};
+ if(!rows.length)return {status:'NO_DATA'};
+ const from=Math.max(rows[0].ts,dateTs('2026-01-01')),end=Math.min(NOW,dateTs('2027-01-01')-1);
+ if(from>end)return {status:'OUTSIDE_CALENDAR'};
+ const expected=new Set();
+ for(let day=dateTs(localDate(from))-86400000;day<=end;day+=86400000)for(const ts of expectedSlots(symbol,localDate(day),period))if(ts>=from&&ts+period*60000<=end)expected.add(ts);
+ const found=new Set(rows.map(r=>r.ts));
+ const missing=[...expected].filter(t=>!found.has(t));
+ const unexpected=rows.filter(r=>r.ts>=from&&r.ts+period*60000<=end&&!expected.has(r.ts));
+ const latest=Math.max(...expected);
+ return {status:'REFERENCE_ONLY',sources:calendarSource,expectedCount:expected.size,missingCount:missing.length,unexpectedCount:unexpected.length,missingExamples:missing.slice(-5).map(t=>new Date(t+8*3600000).toISOString().slice(0,19)),unexpectedExamples:unexpected.slice(-5).map(r=>r.time),expectedLatest:Number.isFinite(latest)?new Date(latest+8*3600000).toISOString().slice(0,19):null,latestMatches:Number.isFinite(latest)&&rows.at(-1).ts===latest,note:'Regular session end-label template; not independently validated vendor aggregation, exceptional closures or listing lifecycle. Calendar years outside 2026 not covered.'};
+}
+function compareSources(primary,secondary){
+ const map=new Map(secondary.map(r=>[r.ts,r]));
+ const pairs=primary.slice(-100).filter(r=>map.has(r.ts));
+ const matched=pairs.filter(r=>['open','high','low','close'].every(k=>Math.abs(r[k]-map.get(r.ts)[k])<1e-7)).length;
+ const closeMatched=pairs.filter(r=>Math.abs(r.close-map.get(r.ts).close)<1e-7).length;
+ return {overlap:pairs.length,matched,closeMatched,matchRate:pairs.length?round(matched/pairs.length):null,latestSameTime:primary.at(-1)?.ts===secondary.at(-1)?.ts,latestCloseMatch:primary.at(-1)?.ts===secondary.at(-1)?.ts&&Math.abs(primary.at(-1).close-secondary.at(-1).close)<1e-7};
+}
+async function eastmoneyCandidate(symbol,period){
+ const code=symbol.replace(/\d+$/,''),market=marketGroups[code];
+ if(!market)return {status:'UNSUPPORTED_MARKET'};
+ const codes=market===115?[symbol,code+symbol.slice(-3)]:[symbol];
+ let errors=[];
+ for(const candidate of codes){
+  const url='https://push2his.eastmoney.com/api/qt/stock/kline/get?'+new URLSearchParams({secid:market+'.'+candidate,klt:String(period),fqt:'0',lmt:'1023',end:'20500101',fields1:'f1,f2,f3,f4,f5,f6',fields2:'f51,f52,f53,f54,f55,f56'});
+  try{
+   const raw=await request(url,{Referer:'https://quote.eastmoney.com/'});
+   const d=raw?.data;
+   if(!d||String(d.code).toUpperCase()!==candidate||Number(d.market)!==market||!Array.isArray(d.klines))throw Error('Missing data or contract identity mismatch');
+   const parsed=d.klines.map(line=>{const [t,o,c,h,l]=line.split(',');return [t.length===16?t+':00':t,o,h,l,c];});
+   const n=normalize(parsed);
+   const rows=n.rows.filter(r=>r.ts+period*60000<=NOW);
+   if(rows.length<100)throw Error('Insufficient eligible candles: '+rows.length);
+   return {status:'CANDIDATE',source:url,providerCode:d.code,providerMarket:d.market,providerName:d.name,rows};
+  }catch(e){errors.push({candidate,error:e.message});}
+ }
+ return {status:'UNAVAILABLE',errors};
+}
+function selfTestReliability(){
+ const friday=expectedSlots('AU2702','2026-12-11',60);
+ const midnight=dateTs('2026-12-12');
+ const a={ts:1,open:10,high:12,low:9,close:11};
+ const tests={holiday:tradingDay('2026-10-02')===false,fridayNight:friday.includes(midnight),saturdayDay:expectedSlots('AU2702','2026-12-12',60).length===0,holidayEveNoNight:expectedSlots('RU2705','2026-09-30',60).length===4,unsupportedYear:tradingDay('2027-01-04')===null,exactCompare:compareSources([a],[a]).matched===1,closeMismatch:compareSources([a],[{...a,close:10}]).closeMatched===0};
+ if(Object.values(tests).some(v=>!v))throw Error('Reliability tests failed '+JSON.stringify(tests));return tests;
+}
+
 import fs from 'node:fs';
 const query=process.env.MARKET_QUERY_JSON?JSON.parse(process.env.MARKET_QUERY_JSON):JSON.parse(fs.readFileSync('query.json','utf8'));
 const symbol=String(query.symbol).toUpperCase();
@@ -755,23 +826,30 @@ if(!/^[A-Z]{1,3}[0-9]{4}$/.test(symbol)||Number(symbol.slice(-2))<1||Number(symb
 if(!Array.isArray(query.periods)||!query.periods.length||query.periods.some(p=>![5,15,30,60].includes(p)))throw Error('Unsupported period');
 const results=[];
 const history={};
+const reliability=[];
+const reliabilityTests=selfTestReliability();
 for(const period of [...new Set(query.periods)]){
  try{
  const url=BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type='+period;
  let raw,error;
  for(let attempt=0;attempt<3;attempt++){try{raw=await request(url);error=null;break;}catch(e){error=e;if(attempt<2)await new Promise(r=>setTimeout(r,1000*(attempt+1)));}}
  if(error)throw error;
- const {rows,duplicates,invalid}=normalize(raw);
+ const {rows,duplicates,invalid,quarantined}=normalize(raw,{quarantineFutureTail:/^AU\d{4}$/.test(symbol)});
  const eligible=rows.filter(r=>r.ts+period*60000<=NOW);
  const report=analyze(eligible);
  history[period]=eligible;
+ const calendar=calendarAudit(symbol,period,eligible);
+ const secondary=query.crossCheck===true?await eastmoneyCandidate(symbol,period):{status:'DISABLED'};
+ const {rows:secondaryRows,...secondaryInfo}=secondary;
+ const cross=secondaryRows?compareSources(eligible,secondaryRows):null;
+ reliability.push({period,calendar,secondary:secondaryInfo,cross,quarantined,grade:quarantined.length?'D_QUARANTINED':cross&&cross.overlap>=20&&cross.matchRate===1&&cross.latestSameTime&&calendar.missingCount===0&&calendar.unexpectedCount===0?'B_CORROBORATED_PROVISIONAL':'C_UNVERIFIED'});
  const values=ema(eligible.map(r=>r.close));
  const chart=eligible.slice(-80).map((r,i)=>({...r,ema20:round(values[values.length-Math.min(80,eligible.length)+i])}));
  const pivots=swings(eligible.slice(-80,-1));
  const gaps=eligible.slice(1).filter((r,i)=>r.ts-eligible[i].ts>period*60000).length;
  const stale=report.ageHours>72;
- results.push({symbol,period,status:stale?'STALE_CANDIDATE':'PROVISIONAL',productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
- }catch(e){results.push({symbol,period,status:'FAILED',error:e.message});}
+ results.push({symbol,period,status:stale?'STALE_CANDIDATE':'PROVISIONAL',productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,quarantined,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
+ }catch(e){const secondary=query.crossCheck===true?await eastmoneyCandidate(symbol,period):{status:'DISABLED'};const {rows:secondaryRows,...secondaryInfo}=secondary;reliability.push({period,grade:'D_PRIMARY_FAILED',primaryError:e.message,secondary:secondaryInfo,secondaryCount:secondaryRows?.length??0,note:'Backup diagnostic only; not substituted into research or live analysis'});results.push({symbol,period,status:'FAILED',error:e.message});}
 }
 const execution=executionSettings(symbol,query);
 const executionTests=selfTestExecution();
@@ -799,7 +877,7 @@ const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-const finalReport={version:'2.7',sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+const finalReport={version:'2.8',reliability,reliabilityTests,sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
 fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
 console.log(JSON.stringify(finalReport,null,2));
 console.log('MARKET_REPORT_END');
