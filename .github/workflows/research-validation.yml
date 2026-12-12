@@ -1,10 +1,9 @@
-name: V2.5 Multi-contract Research
+name: V2.6 Multi-contract Research
 on:
   workflow_dispatch:
   push:
     paths:
       - .github/workflows/research-validation.yml
-      - summarize-research.mjs
 permissions:
   contents: read
 jobs:
