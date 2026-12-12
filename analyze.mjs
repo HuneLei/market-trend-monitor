@@ -372,6 +372,41 @@ function selfTestReplay(){
   return tests;
 }
 
+// V2.0 separate evidence discovery; never feeds the price-action score.
+const commodityTopics={
+ SH:{query:'("caustic soda" OR chloralkali OR "sodium hydroxide")',watch:['氯碱装置开工与检修','液碱库存与区域价格','氧化铝开工及采购','电力与盐成本'],official:['https://www.czce.com.cn/','https://www.stats.gov.cn/','https://www.customs.gov.cn/']},
+ RU:{query:'("natural rubber" OR "rubber production" OR "rubber tapping")',watch:['主产区天气及割胶','进口与库存','轮胎开工及出口'],official:['https://www.shfe.com.cn/','https://www.anrpc.org/','https://www.customs.gov.cn/']},
+ FU:{query:'("fuel oil" OR "bunker fuel" OR "high sulfur fuel oil")',watch:['原油及燃料油库存','炼厂开工','船用燃料需求与运输'],official:['https://www.shfe.com.cn/','https://www.eia.gov/','https://www.mpa.gov.sg/']},
+};
+function parseNews(payload){
+ if(!payload||!Array.isArray(payload.articles))throw Error('Unexpected news schema');
+ const seen=new Set(),items=[];
+ for(const a of payload.articles){
+   if(typeof a.title!=='string'||!a.title.trim()||typeof a.url!=='string'||!/^https?:\/\//i.test(a.url))continue;
+   const key=a.url.split('#')[0];if(seen.has(key))continue;seen.add(key);
+   items.push({title:a.title.slice(0,350),url:key,domain:a.domain??null,indexedAt:a.seendate??null,language:a.language??null,verification:'HEADLINE_ONLY_UNVERIFIED'});
+ }
+ return items.slice(0,15);
+}
+async function fundamentalEvidence(symbol,enabled){
+ if(enabled===false)return {status:'DISABLED',impact:'UNASSESSED'};
+ const topic=commodityTopics[symbol.replace(/\d+$/,'')];
+ if(!topic)return {status:'UNSUPPORTED_COMMODITY',impact:'UNASSESSED',items:[]};
+ const base={watch:topic.watch,officialSourceDirectory:topic.official,officialDataStatus:'NOT_FETCHED',impact:'UNASSESSED',note:'News discovery only; indexedAt is not verified event/publication time. Headlines are untrusted, not confirmed facts. No automatic bullish/bearish score or inventory claims.'};
+ const url='https://api.gdeltproject.org/api/v2/doc/doc?'+new URLSearchParams({query:topic.query,mode:'artlist',format:'json',maxrecords:'20',timespan:'7d',sort:'DateDesc'});
+ try{
+  const payload=await request(url);
+  const items=parseNews(payload);
+  return {...base,status:items.length?'HEADLINES_FOUND':'NO_MATCHES',source:url,items};
+ }catch(e){return {...base,status:'SOURCE_UNAVAILABLE',source:url,error:e.message,items:[]};}
+}
+function selfTestNews(){
+ const items=parseNews({articles:[{title:'test',url:'https://example.com/a',seendate:'20260101T000000Z'},{title:'duplicate',url:'https://example.com/a#x'},{title:'invalid',url:'javascript:alert(1)'}]});
+ const tests={deduplicated:items.length===1,unverified:items[0]?.verification==='HEADLINE_ONLY_UNVERIFIED',empty:parseNews({articles:[]}).length===0};
+ if(Object.values(tests).some(v=>!v))throw Error('News self-test failed');
+ return tests;
+}
+
 import fs from 'node:fs';
 const query=JSON.parse(fs.readFileSync('query.json','utf8'));
 const symbol=String(query.symbol).toUpperCase();
@@ -401,7 +436,9 @@ const selfTests=selfTestOpportunity();
 const opportunity=assessOpportunity(results);
 const replayTests=selfTestReplay();
 const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR});
+const newsTests=selfTestNews();
+const fundamentals=await fundamentalEvidence(symbol,query.fundamentals);
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'1.0',query,generatedAt:new Date().toISOString(),selfTests,replayTests,opportunity,replay,results},null,2));
+console.log(JSON.stringify({version:'2.0',query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,opportunity,replay,fundamentals,results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
