@@ -847,7 +847,7 @@ function reportZh(p){
  const lines=['# '+p.query.symbol+' 多周期价格行为分析','', '生成时间（北京时间）：'+new Date(Date.parse(p.generatedAt)+8*3600000).toISOString().slice(0,19).replace('T',' '),'','**仅供研究，非正式交易信号。**','', '## 行情及趋势','', '| 周期 | 状态 | 最近K线时间 | 收盘 | EMA20 | 趋势 | 强度 | 数据评级 |','|---|---|---|---:|---:|---|---:|---|'];
  for(const r of p.results){
   const q=p.reliability.find(x=>x.period===r.period);
-  const status=r.status==='PROVISIONAL'?'暂定':r.status==='SUSPECT_CALENDAR'?'异常，禁止分析':r.status==='FAILED'?'获取失败':'疑似过期';
+  const status=r.status==='PROVISIONAL'?'暂定':r.status==='SUSPECT_CALENDAR'?'时段异常，禁止分析':r.status==='SOURCE_CONFLICT'?'价格冲突，禁止分析':r.status==='SUSPECT_COMPLETENESS'?'完整性异常，禁止分析':r.status==='FAILED'?'获取失败':'疑似过期';
   const usable=r.status==='PROVISIONAL';
   lines.push('| '+[r.period+'M',status,r.lastTime,usable?r.lastOHLC?.close:null,usable?r.ema20:null,usable?r.provisionalTrend:null,usable?r.trendStrength:null,grade[q?.grade]??q?.grade].map(tableCell).join(' | ')+' |');
  }
@@ -877,13 +877,51 @@ function selfTestReport(){
  if(Object.values(tests).some(v=>!v))throw Error('Report tests failed '+JSON.stringify(tests));return tests;
 }
 
+// V3.0 query entry and release gates.
+function parseQueryText(input){
+ const t=String(input).trim().toUpperCase().replace(/，|、|,/g,' ').replace(/\s+/g,' ');
+ const match=t.match(/^(?:(分析|回测|验证|ANALYZE|BACKTEST|VALIDATE) )?([A-Z]{1,3}\d{4})(?: ((?:5|15|30|60)M?(?: (?:5|15|30|60)M?)*))?$/);
+ if(!match)throw Error('Query format: 分析 SH2701 15M 60M / 回测 SH2701 15M 60M');
+ const action=match[1]??'分析',research=['回测','验证','BACKTEST','VALIDATE'].includes(action),sensitivity=['验证','VALIDATE'].includes(action);
+ return {symbol:match[2],periods:match[3]?match[3].split(' ').map(x=>Number(x.replace('M',''))):[15,60],profile:research?'RESEARCH':'QUICK',backtest:research,holdout:research,sensitivity,crossCheck:true,fundamentals:false};
+}
+function normalizeQuery(input){
+ if(!input||typeof input!=='object'||Array.isArray(input))throw Error('Invalid query object');
+ const q={...input,symbol:String(input.symbol??'').toUpperCase()};
+ if(!/^[A-Z]{1,3}[0-9]{4}$/.test(q.symbol)||Number(q.symbol.slice(-2))<1||Number(q.symbol.slice(-2))>12)throw Error('Invalid domestic futures contract');
+ if(!Array.isArray(q.periods)||!q.periods.length||q.periods.some(p=>![5,15,30,60].includes(p)))throw Error('Unsupported period');
+ q.periods=[...new Set(q.periods)].sort((a,b)=>a-b);
+ for(const key of ['backtest','holdout','sensitivity','crossCheck','fundamentals'])if(q[key]!==undefined&&typeof q[key]!=='boolean')throw Error('Invalid boolean '+key);
+ q.backtest=q.backtest??(q.holdout===true||q.sensitivity===true||q.profile==='RESEARCH');
+ q.crossCheck=q.crossCheck??true;
+ q.profile=q.backtest?'RESEARCH':'QUICK';
+ if(!q.backtest){q.holdout=false;q.sensitivity=false;}
+ return q;
+}
+function releasePeriod({suspect,stale,cross,calendar,diagnostic}){
+ if(suspect)return 'SUSPECT_CALENDAR';
+ if(stale)return 'STALE_CANDIDATE';
+ if(cross?.latestSameTime&&!cross.latestCloseMatch)return 'SOURCE_CONFLICT';
+ if(calendar?.missingCount>0||calendar?.latestMatches===false)return 'SUSPECT_COMPLETENESS';
+ return 'PROVISIONAL';
+}
+function releaseChecklist(results,reliability){
+ const checks={allRequestedPeriodsUsable:results.length>0&&results.every(r=>r.status==='PROVISIONAL'),independentOHLC:reliability.length>0&&reliability.every(q=>q.grade==='B_CORROBORATED_PROVISIONAL'),timestampVerified:results.length>0&&results.every(r=>r.timestampSemanticsVerified===true),calendarVerified:results.length>0&&results.every(r=>r.calendarVerified===true),sessionVerified:results.length>0&&results.every(r=>r.sessionVerified===true),contractIdentityVerified:results.length>0&&results.every(r=>r.contractIdentityVerified===true),productionEligible:results.length>0&&results.every(r=>r.productionEligible===true)};
+ return {release:'V3.0_RESEARCH',checks,formalSignalsEnabled:false,failedChecks:Object.keys(checks).filter(k=>!checks[k]),note:'Research release only. No automated order execution or signal approval.'};
+}
+function selfTestRelease(){
+ const q=normalizeQuery(parseQueryText('分析 sh2701 60m 15m 15m'));
+ const research=normalizeQuery(parseQueryText('验证 RU2705'));
+ const rejected=fn=>{try{fn();return false;}catch{return true;}};
+ const c={latestSameTime:true,latestCloseMatch:false};
+ const tests={queryDedup:q.symbol==='SH2701'&&q.periods.join(',')==='15,60',quickDefault:q.backtest===false,researchDefault:research.backtest&&research.sensitivity&&research.holdout,invalidPeriod:rejected(()=>parseQueryText('分析 SH2701 7M')),invalidMonth:rejected(()=>normalizeQuery(parseQueryText('SH2713'))),noInjection:rejected(()=>parseQueryText('SH2701; echo hi')),conflictBlocked:releasePeriod({cross:c})==='SOURCE_CONFLICT',missingBlocked:releasePeriod({calendar:{missingCount:1}})==='SUSPECT_COMPLETENESS',quarantineBlocked:releasePeriod({suspect:true})==='SUSPECT_CALENDAR',staleBlocked:releasePeriod({stale:true})==='STALE_CANDIDATE',singleSourceProvisional:releasePeriod({})==='PROVISIONAL',noLiveApproval:releaseChecklist([{status:'PROVISIONAL'}],[]).formalSignalsEnabled===false};
+ if(Object.values(tests).some(v=>!v))throw Error('Release tests failed '+JSON.stringify(tests));return tests;
+}
+
 import fs from 'node:fs';
-const query=process.env.MARKET_QUERY_JSON?JSON.parse(process.env.MARKET_QUERY_JSON):JSON.parse(fs.readFileSync('query.json','utf8'));
-query.backtest=query.backtest??(query.holdout===true||query.sensitivity===true||query.profile==='RESEARCH');
-query.crossCheck=query.crossCheck??true;
-const symbol=String(query.symbol).toUpperCase();
-if(!/^[A-Z]{1,3}[0-9]{4}$/.test(symbol)||Number(symbol.slice(-2))<1||Number(symbol.slice(-2))>12)throw Error('Invalid domestic futures contract');
-if(!Array.isArray(query.periods)||!query.periods.length||query.periods.some(p=>![5,15,30,60].includes(p)))throw Error('Unsupported period');
+const query=normalizeQuery(process.env.MARKET_QUERY_TEXT?.trim()?parseQueryText(process.env.MARKET_QUERY_TEXT):process.argv.length>2?parseQueryText(process.argv.slice(2).join(' ')):process.env.MARKET_QUERY_JSON?JSON.parse(process.env.MARKET_QUERY_JSON):JSON.parse(fs.readFileSync('query.json','utf8')));
+const symbol=query.symbol;
+const releaseTests=selfTestRelease();
 const results=[];
 const history={};
 const reliability=[];
@@ -900,18 +938,19 @@ for(const period of [...new Set(query.periods)]){
  const report=analyze(eligible);
  const calendar=calendarAudit(symbol,period,eligible);
  const suspect=quarantined.length>0||calendar.unexpectedCount>0;
- if(!suspect)history[period]=eligible;
  const secondary=query.crossCheck===true?await eastmoneyCandidate(symbol,period):{status:'DISABLED'};
  const {rows:secondaryRows,...secondaryInfo}=secondary;
  const cross=secondaryRows?compareSources(eligible,secondaryRows):null;
  const diagnostic=secondaryRows?diagnoseSources(eligible,secondaryRows,period):null;
- reliability.push({period,calendar,secondary:secondaryInfo,cross,diagnostic,quarantined,grade:quarantined.length?'D_QUARANTINED':suspect?'D_CALENDAR_SUSPECT':diagnostic?.scaleAnomalyCount?'D_SECONDARY_SCALE':cross?.latestSameTime&&!cross.latestCloseMatch?'D_SOURCE_CONFLICT':cross&&cross.overlap>=20&&cross.matchRate===1&&cross.latestSameTime&&calendar.missingCount===0&&calendar.unexpectedCount===0?'B_CORROBORATED_PROVISIONAL':'C_UNVERIFIED'});
+ reliability.push({period,calendar,secondary:secondaryInfo,cross,diagnostic,quarantined,grade:quarantined.length?'D_QUARANTINED':suspect?'D_CALENDAR_SUSPECT':cross?.latestSameTime&&!cross.latestCloseMatch?'D_SOURCE_CONFLICT':diagnostic?.scaleAnomalyCount?'D_SECONDARY_SCALE':cross&&cross.overlap>=20&&cross.matchRate===1&&cross.latestSameTime&&calendar.missingCount===0&&calendar.unexpectedCount===0?'B_CORROBORATED_PROVISIONAL':'C_UNVERIFIED'});
  const values=ema(eligible.map(r=>r.close));
  const chart=eligible.slice(-80).map((r,i)=>({...r,ema20:round(values[values.length-Math.min(80,eligible.length)+i])}));
  const pivots=swings(eligible.slice(-80,-1));
  const gaps=eligible.slice(1).filter((r,i)=>r.ts-eligible[i].ts>period*60000).length;
  const stale=report.ageHours>72;
- results.push({symbol,period,status:suspect?'SUSPECT_CALENDAR':stale?'STALE_CANDIDATE':'PROVISIONAL',productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,quarantined,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
+ const status=releasePeriod({suspect,stale,cross,calendar,diagnostic});
+ if(status==='PROVISIONAL')history[period]=eligible;
+ results.push({symbol,period,status,productionEligible:false,timestampSemanticsVerified:false,sessionVerified:false,calendarVerified:false,contractIdentityVerified:false,source:url,quality:{duplicates,invalid,quarantined,gaps,stale,closureRule:'timestamp plus period <= query time; conservative assumption only'},excludedRecentBars:rows.length-eligible.length,...report,chart,pivots});
  }catch(e){const secondary=query.crossCheck===true?await eastmoneyCandidate(symbol,period):{status:'DISABLED'};const {rows:secondaryRows,...secondaryInfo}=secondary;reliability.push({period,grade:'D_PRIMARY_FAILED',primaryError:e.message,secondary:secondaryInfo,secondaryCount:secondaryRows?.length??0,note:'Backup diagnostic only; not substituted into research or live analysis'});results.push({symbol,period,status:'FAILED',error:e.message});}
 }
 const execution=executionSettings(symbol,query);
@@ -940,9 +979,9 @@ const alignmentTests=selfTestAlignment();
 const aggregation=compareAggregation(history);
 const sessionTests=selfTestSessions(),patternTests=selfTestPatterns(),sessions=sessionAudit(symbol,history);
 console.log('MARKET_REPORT_BEGIN');
-const finalReport={version:'2.9',reportTests,reliability,reliabilityTests,sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
+const finalReport={version:'3.0',releaseTests,release:releaseChecklist(results,reliability),reportTests,reliability,reliabilityTests,sensitivity,sensitivityTests,execution,executionTests,strategies,strategyTests,query,generatedAt:new Date().toISOString(),selfTests,replayTests,newsTests,alignmentTests,sessionTests,patternTests,zoneTests,chartTests,holdout,sessions,aggregation,opportunity,replay,experimentalOpportunity,experimentalReplay,fundamentals,results};
 fs.writeFileSync('reports/report.json',JSON.stringify(finalReport,null,2));
-const markdown=reportZh(finalReport);
+const markdown=reportZh(finalReport)+'\n\n## V3.0 验收状态\n\n研究版；正式信号未启用。未通过的独立校验：'+finalReport.release.failedChecks.join('、')+'。\n';
 fs.writeFileSync('reports/report-zh.md',markdown);
 if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,markdown);
 console.log(JSON.stringify(finalReport,null,2));
