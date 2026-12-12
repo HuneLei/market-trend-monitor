@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {summarize,config} from './summarize-equity-v16.mjs';
+const cfg={...config,cohort:config.cohort.slice(0,2),periods:[15,'D']};
+const report=(m)=>({version:cfg.version,engine:cfg.engine,symbol:m.symbol,group:m.group,status:'COMPLETED',generatedAt:'2026-12-12T10:00:00Z',elapsedMs:1000,periods:cfg.periods.map(period=>({period,status:period==='D'?'PROVISIONAL':'BLOCKED',grade:period==='D'?'DUAL_SOURCE_CORROBORATED':null,reason:period==='D'?null:'SOURCE_CONFLICT_OR_INSUFFICIENT_OVERLAP',chartStatus:'DISABLED_CI',cacheStatus:'DISABLED_CI',diagnostics:cfg.providers.map((provider,i)=>({provider,status:i===2?'FAILED':'OK',stage:i===2?'TRANSPORT':null,error:i===2?'TIMEOUT':null,elapsedMs:[100,200,7000][i],attempts:i===2?[{status:'FAILED',error:'TIMEOUT'}]:i===1?[{status:'FAILED',error:'NETWORK_ERROR'},{status:'OK'}]:[{status:'OK'}]})),pairs:[{providers:cfg.providers.slice(0,2),overlap:100,matched:period==='D'?100:80,latestMatch:true,passed:period==='D'}]}))});
+const a=report(cfg.cohort[0]),b=report(cfg.cohort[1]);let n=0;const eq=(x,y)=>{assert.equal(x,y);n++;};
+let r=summarize([a,b],cfg);eq(r.complete,true);eq(r.coverage.expected,4);eq(r.coverage.received,4);eq(r.coverage.usable,2);eq(r.coverage.dualOrTriple,2);eq(r.coverage.blocked,2);eq(r.coverage.coverage,.5);eq(r.periods.D.coverage,1);eq(r.providers.TENCENT.firstAttemptSuccess,4);eq(r.providers.EASTMONEY.recoveredValid,4);eq(r.providers.SINA.valid,0);eq(r.providers.SINA.allLatency.p95Ms,7000);eq(r.providers.EASTMONEY.attempts,8);eq(r.pairs['TENCENT/EASTMONEY:15'].matchRate,.8);eq(r.formalSignalsEnabled,false);eq(r.publicRawExport,false);
+r=summarize([a],cfg);eq(r.complete,false);eq(r.coverage.missing,2);eq(r.coverage.coverage,.25);eq(r.coverage.observedCoverage,.5);eq(r.providers.TENCENT.validRateOfPlan,.5);
+r=summarize([a,a],cfg);eq(r.invalid.length,1);eq(r.receivedReports,1);
+r=summarize([a,{...b,periods:b.periods.map(p=>({...p,chartStatus:'PRIVATE_LOCAL_WRITTEN'}))}],cfg);eq(r.invalid.length,1);
+r=summarize([a,{...b,periods:b.periods.map(p=>({...p,pairs:p.pairs.map(c=>({...c,passed:!c.passed}))}))}],cfg);eq(r.invalid.length,1);
+r=summarize([],cfg);eq(r.coverage.observedCoverage,null);eq(r.providers.TENCENT.validRate,null);eq(r.providers.TENCENT.allLatency.p95Ms,null);
+console.log('EQUITY_V16_TESTS '+n+'/'+n+' passed');
