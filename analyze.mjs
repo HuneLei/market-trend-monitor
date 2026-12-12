@@ -919,6 +919,11 @@ function selfTestRelease(){
 }
 
 import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+export {analyze};
+if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+
 const query=normalizeQuery(process.env.MARKET_QUERY_TEXT?.trim()?parseQueryText(process.env.MARKET_QUERY_TEXT):process.argv.length>2?parseQueryText(process.argv.slice(2).join(' ')):process.env.MARKET_QUERY_JSON?JSON.parse(process.env.MARKET_QUERY_JSON):JSON.parse(fs.readFileSync('query.json','utf8')));
 const symbol=query.symbol;
 const releaseTests=selfTestRelease();
@@ -987,3 +992,5 @@ if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUM
 console.log(JSON.stringify(finalReport,null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status!=='PROVISIONAL'))process.exitCode=1;
+
+}
