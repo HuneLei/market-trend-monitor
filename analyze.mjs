@@ -313,12 +313,72 @@ function selfTestOpportunity(){
   return tests;
 }
 
+// V1.0 research replay. Never changes the live eligibility gate.
+function simulateBar(bar,d,stop,target){
+  if(d*(bar.open-stop)<=0)return {price:bar.open,reason:'STOP_GAP'};
+  if(d*(bar.open-target)>=0)return {price:target,reason:'TARGET_GAP_CONSERVATIVE'};
+  if(d===1?bar.low<=stop:bar.high>=stop)return {price:stop,reason:'STOP'};
+  if(d===1?bar.high>=target:bar.low<=target)return {price:target,reason:'TARGET'};
+  return null;
+}
+function backtest(history,options={}){
+  const periods=Object.keys(history).map(Number).sort((a,b)=>b-a);
+  if(periods.length<2)return {status:'INSUFFICIENT_PERIODS'};
+  const p=periods.at(-1), rows=history[p], gap=p*60000;
+  const maxHold=20, trades=[], rejects={}; let signals=0, evaluated=0, pending=0, equity=0, peak=0, maxDrawdown=0;
+  const costR=options.costR??0.1; // sensitivity assumption, not broker fee estimate
+  if(!Number.isFinite(costR)||costR<0||costR>1)throw Error('Invalid backtest costR');
+  const reject=x=>rejects[x]=(rejects[x]??0)+1;
+  let i=100;
+  while(i<rows.length-1){
+    const decision=rows[i].ts+gap;
+    // latest potentially available bar under the conservative start-label assumption.
+    const snapshots=periods.map(period=>{
+      const available=history[period].filter(r=>r.ts+period*60000<=decision);
+      return available.length>=100?{...analyze(available),period,status:'PROVISIONAL'}:null;
+    });
+    if(snapshots.some(x=>!x)){i++;continue;}
+    evaluated++;
+    const opp=assessOpportunity(snapshots);
+    const gates=opp.blockers.filter(x=>x!=='DATA_AND_CANDLE_CLOSURE_UNVERIFIED');
+    if(gates.length){for(const g of gates)reject(g);i++;continue;}
+    signals++;
+    // Allow a full extra trigger interval so entry cannot precede decision
+    // under either start- or end-label interpretation.
+    let j=i+1;while(j<rows.length&&rows[j].ts-gap<decision)j++;
+    if(j>=rows.length){pending++;break;}
+    const d=opp.direction==='LONG'?1:-1, entry=rows[j].open,stop=opp.plan.stopReference,risk=d*(entry-stop);
+    if(!(risk>0)){reject('ENTRY_GAPPED_PAST_STOP');i=j+1;continue;}
+    const target=entry+d*2*risk;
+    const obstacle=opp.plan.nearestKnownObstacle;
+    if(obstacle===null||d*(obstacle-entry)<2*risk){reject('ENTRY_ROOM_BELOW_2R');i=j+1;continue;}
+    let exit=null,k=j;
+    for(;k<rows.length&&k<j+maxHold;k++){exit=simulateBar(rows[k],d,stop,target);if(exit)break;}
+    if(!exit&&k===rows.length){pending++;break;}
+    if(!exit){k--;exit={price:rows[k].close,reason:'TIME_EXIT'};}
+    const grossR=d*(exit.price-entry)/risk,netR=grossR-costR;
+    equity+=netR;peak=Math.max(peak,equity);maxDrawdown=Math.max(maxDrawdown,peak-equity);
+    trades.push({signalTime:rows[i].time,entryTime:rows[j].time,exitTime:rows[k].time,direction:opp.direction,entry,stop,target,exit:exit.price,reason:exit.reason,grossR:round(grossR),netR:round(netR)});
+    i=k+1;
+  }
+  const wins=trades.filter(t=>t.netR>0).length, losses=trades.filter(t=>t.netR<0).length;
+  const grossWin=trades.reduce((s,t)=>s+Math.max(0,t.netR),0),grossLoss=trades.reduce((s,t)=>s+Math.max(0,-t.netR),0);
+  return {status:'RESEARCH_ONLY',periods,start:rows[0]?.time,end:rows.at(-1)?.time,evaluated,signals,closedTrades:trades.length,pending,wins,losses,breakeven:trades.length-wins-losses,winRate:trades.length?round(wins/trades.length):null,expectancyR:trades.length?round(equity/trades.length):null,totalNetR:round(equity),maxDrawdownR:round(maxDrawdown),profitFactor:grossLoss?round(grossWin/grossLoss):null,costR,maxHoldBars:maxHold,rejects,trades:trades.slice(-30),limitations:['Unverified vendor timestamp, contract identity, trading calendar and bar aggregation','Research-only bypass of live data-verification gate; all other V0.9 gates preserved','No overlapping positions; stop first when both hit; gap stop at open; no real tick rounding or broker fees','Finite recent contract history; no out-of-sample validation; costR is a hypothetical fixed-R charge']};
+}
+function selfTestReplay(){
+  const b={open:100,high:120,low:90,close:110};
+  const tests={longSameBarStop:simulateBar(b,1,95,115)?.price===95,shortSameBarStop:simulateBar(b,-1,110,95)?.price===110,gapStop:simulateBar({...b,open:90},1,95,115)?.price===90,target:simulateBar({...b,low:99},1,95,115)?.price===115,noExit:simulateBar({open:100,high:102,low:99,close:101},1,95,115)===null,insufficient:backtest({15:[]}).status==='INSUFFICIENT_PERIODS'};
+  if(Object.values(tests).some(v=>!v))throw Error('Replay self-test failed: '+JSON.stringify(tests));
+  return tests;
+}
+
 import fs from 'node:fs';
 const query=JSON.parse(fs.readFileSync('query.json','utf8'));
 const symbol=String(query.symbol).toUpperCase();
 if(!/^[A-Z]{1,3}[0-9]{4}$/.test(symbol)||Number(symbol.slice(-2))<1||Number(symbol.slice(-2))>12)throw Error('Invalid domestic futures contract');
 if(!Array.isArray(query.periods)||!query.periods.length||query.periods.some(p=>![5,15,30,60].includes(p)))throw Error('Unsupported period');
 const results=[];
+const history={};
 for(const period of [...new Set(query.periods)]){
  try{
  const url=BASE+'InnerFuturesNewService.getFewMinLine?symbol='+symbol+'&type='+period;
@@ -328,6 +388,7 @@ for(const period of [...new Set(query.periods)]){
  const {rows,duplicates,invalid}=normalize(raw);
  const eligible=rows.filter(r=>r.ts+period*60000<=NOW);
  const report=analyze(eligible);
+ history[period]=eligible;
  const values=ema(eligible.map(r=>r.close));
  const chart=eligible.slice(-80).map((r,i)=>({...r,ema20:round(values[values.length-Math.min(80,eligible.length)+i])}));
  const pivots=swings(eligible.slice(-80,-1));
@@ -338,7 +399,9 @@ for(const period of [...new Set(query.periods)]){
 }
 const selfTests=selfTestOpportunity();
 const opportunity=assessOpportunity(results);
+const replayTests=selfTestReplay();
+const replay=query.backtest===false?{status:'DISABLED'}:Object.keys(history).length!==query.periods.length?{status:'INCOMPLETE_DATA'}:backtest(history,{costR:query.costR});
 console.log('MARKET_REPORT_BEGIN');
-console.log(JSON.stringify({version:'0.9',query,generatedAt:new Date().toISOString(),selfTests,opportunity,results},null,2));
+console.log(JSON.stringify({version:'1.0',query,generatedAt:new Date().toISOString(),selfTests,replayTests,opportunity,replay,results},null,2));
 console.log('MARKET_REPORT_END');
 if(results.every(r=>r.status==='FAILED'))process.exitCode=1;
