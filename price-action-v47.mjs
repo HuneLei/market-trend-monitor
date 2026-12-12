@@ -35,7 +35,7 @@ export function simulateRisk(plan,bars){
  const open=bars[0].open;
  if(Math.abs(open-plan.signalClose)>s.entryGapTicks*t+t*1e-8)return blocked('ENTRY_GAP_LIMIT');
  const entry=snap(open+d*s.slipTicks*t,t,d),risk=d*(entry-stop),fee=s.feeTicks*t*m;
- if(!positive(entry)||!positive(risk))return blocked('ENTRY_BEYOND_STOP');
+ if(!positive(entry)||!positive(risk)||d*(open-stop)<=0)return blocked('ENTRY_BEYOND_STOP');
  const normalLoss=risk*m+fee+s.slipTicks*t*m;
  const stressLoss=normalLoss+s.gapReserveTicks*t*m;
  const target=snap(entry+d*(s.targetR*normalLoss+fee)/m,t,d);
