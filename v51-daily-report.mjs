@@ -9,7 +9,7 @@ function replaySummary(r){
  if(!r||typeof r!=='object')return {status:'UNAVAILABLE'};
  // Aggregate-only legacy backtest; never expose trades or historical equity curve.
  const out={status:tok(r.status)};
- for(const k of ['tradeCount','tradesCount','closedTrades','winRate','totalR','netR','averageR','avgR','maxDrawdownR','profitFactor','wins','losses','breakeven','expectancyR'])if(Number.isFinite(r[k]))out[k]=r[k];
+ for(const k of ['tradeCount','tradesCount','closedTrades','winRate','totalR','netR','averageR','avgR','maxDrawdownR','profitFactor','wins','losses','breakeven','expectancyR','totalNetR','evaluated','signals','pending','maxConsecutiveLosses','costR','maxHoldBars','maxScore','eligibleBeforeScore'])if(Number.isFinite(r[k]))out[k]=r[k];
  return out;
 }
 const stateText={RANGE:'震荡',STRONG_BULL:'强多头',STRONG_BEAR:'强空头',BULL_CHANNEL:'多头通道',BEAR_CHANNEL:'空头通道',BULL_PULLBACK:'多头回调',BEAR_PULLBACK:'空头反弹',TRANSITION:'过渡'};
