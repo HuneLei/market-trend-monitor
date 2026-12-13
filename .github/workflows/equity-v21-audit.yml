@@ -1,0 +1,45 @@
+name: Equity V2.1 targeted shadow diagnostics
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/equity-v21-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: equity-v21-audit
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify unchanged daily engines
+        run: git diff --exit-code f4458ff21c4a5f5685955c917f461a5cb0014b56 HEAD -- equity-analyze.mjs equity-sina.mjs equity-transport.mjs equity-accuracy.mjs equity-query.json equity-cache.mjs equity-chart.mjs analyze.mjs price-action-v4.mjs v51-daily.mjs tq_collect.py query.json .github/workflows/on-demand.yml .github/workflows/equity-on-demand.yml
+      - run: node test-equity.mjs
+      - run: node test-equity-transport.mjs
+      - run: node test-equity-accuracy.mjs
+      - run: node test-equity-v21.mjs
+  audit:
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        symbol: [SH601179, SZ002155, SH000001, SZ399001]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node equity-v21-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
