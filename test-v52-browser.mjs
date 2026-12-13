@@ -22,7 +22,18 @@ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0
 const origin='http://127.0.0.1:'+server.address().port;
 let browser;const summary={passed:[],failed:[],blockedExternalRequests:0,unexpectedExternalRequests:0,marketRequests:0,realDataAcceptance:false,formalSignalsEnabled:false,eligibleForPromotion:false,rawHistoryExport:false};
 const check=async(name,fn)=>{try{await fn();summary.passed.push(name);console.log('V52_E2E PASS '+name);}catch(e){summary.failed.push(name);console.log('V52_E2E FAIL '+name+' '+String(e.message).split('\n')[0].slice(0,240));}};
-const waitText=async(page,id,txt)=>page.waitForFunction(([id,txt])=>document.getElementById(id).textContent.includes(txt),[id,txt],{timeout:5000});
+// Poll in the Node test process, not by constructing a script in the page.
+// The page's original CSP remains enforced, including its ban on unsafe-eval.
+const waitUntil=async(predicate,label)=>{
+ const deadline=performance.now()+5000;
+ do{
+  if(await predicate())return;
+  await new Promise(resolve=>setTimeout(resolve,25));
+ }while(performance.now()<deadline);
+ throw Error('Timed out waiting for '+label);
+};
+const waitText=async(page,id,txt)=>waitUntil(async()=>((await page.locator('#'+id).textContent({timeout:1000}))??'').includes(txt),id+' text');
+
 const setFile=async(page,data)=>page.locator('#report').setInputFiles({name:'test.json',mimeType:'application/json',buffer:Buffer.from(typeof data==='string'?data:JSON.stringify(data))});
 const setRange=async(page,id,value)=>page.locator('#'+id).evaluate((el,v)=>{el.value=String(v);el.dispatchEvent(new Event('input',{bubbles:true}));},value);
 try{
@@ -46,7 +57,7 @@ try{
    await check('clear_during_async_import',async()=>{
     await page.evaluate(()=>{const old=File.prototype.text;window.__releaseImport=null;File.prototype.text=function(){const self=this;return new Promise(resolve=>{window.__releaseImport=()=>resolve(old.call(self));});};});
     await page.locator('#report').setInputFiles(actualPath);
-    await page.waitForFunction(()=>typeof window.__releaseImport==='function');
+    await waitUntil(()=>page.evaluate(()=>typeof window.__releaseImport==='function'),'pending import release');
     await page.locator('#clear').click();await waitText(page,'status','已清空');
     await page.evaluate(()=>window.__releaseImport());
     await page.waitForTimeout(250);
@@ -58,20 +69,20 @@ try{
    await check('new_import_supersedes_pending',async()=>{
     await page.reload();await waitText(page,'status','合成报告');
     await page.evaluate(()=>{const old=File.prototype.text;window.__reads=[];File.prototype.text=function(){const self=this;return new Promise((resolve,reject)=>window.__reads.push({resolve:()=>old.call(self).then(resolve,reject),reject:()=>reject(new Error('synthetic read failure'))}));};});
-    await page.locator('#report').setInputFiles(actualPath);await page.waitForFunction(()=>window.__reads.length===1);
-    await setFile(page,fixture());await page.waitForFunction(()=>window.__reads.length===2);
+    await page.locator('#report').setInputFiles(actualPath);await waitUntil(()=>page.evaluate(()=>window.__reads.length===1),'pending read 1');
+    await setFile(page,fixture());await waitUntil(()=>page.evaluate(()=>window.__reads.length===2),'pending read 2');
     await page.evaluate(()=>window.__reads[1].resolve());await waitText(page,'preview','CF2705');
     await page.evaluate(()=>window.__reads[0].resolve());await page.waitForTimeout(250);
     assert.ok((await page.locator('#preview').innerText()).includes('CF2705'));assert.ok(!(await page.locator('#preview').innerText()).includes('EG2701'));
    });
    await check('demo_supersedes_pending',async()=>{
-    await page.locator('#report').setInputFiles(actualPath);await page.waitForFunction(()=>window.__reads.length===3);
+    await page.locator('#report').setInputFiles(actualPath);await waitUntil(()=>page.evaluate(()=>window.__reads.length===3),'pending read 3');
     await page.locator('#demo').click();await waitText(page,'status','合成报告');
     await page.evaluate(()=>window.__reads[2].resolve());await page.waitForTimeout(250);
     await waitText(page,'status','合成报告');assert.ok((await page.locator('#preview').innerText()).includes('CF2705'));
    });
    await check('stale_read_error_after_clear',async()=>{
-    await page.locator('#report').setInputFiles(actualPath);await page.waitForFunction(()=>window.__reads.length===4);
+    await page.locator('#report').setInputFiles(actualPath);await waitUntil(()=>page.evaluate(()=>window.__reads.length===4),'pending read 4');
     await page.locator('#clear').click();await waitText(page,'status','已清空');
     await page.evaluate(()=>window.__reads[3].reject());await page.waitForTimeout(250);
     await waitText(page,'status','已清空');assert.equal(await page.locator('#preview').innerText(),'');

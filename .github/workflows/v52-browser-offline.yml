@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - .github/workflows/v52-browser-offline.yml
+      - test-v52-browser.mjs
 permissions:
   contents: read
   actions: read
