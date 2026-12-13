@@ -1,0 +1,2 @@
+import fs from 'node:fs';import assert from 'node:assert/strict';import {buildCandidateEntry} from './v52-cf-history-candidate.mjs';
+const e=buildCandidateEntry(fs.readFileSync('analyze.mjs','utf8'));assert.ok(e.includes("['v52_cf_history_candidate.py']"));assert.ok(!e.includes("fs.mkdirSync('reports'"));assert.ok(e.includes('candidateReport({symbol,query,results,reliability,tq,history'));assert.throws(()=>buildCandidateEntry('changed'));console.log('V52_CF_CANDIDATE_ENTRY_TESTS passed');

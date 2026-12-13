@@ -1,0 +1,55 @@
+name: V5.2 CF2705 history identity candidate
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v52-cf-history-candidate.yml
+permissions:
+  contents: read
+concurrency:
+  group: v52-cf-history-candidate
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify all existing files frozen
+        run: git diff --exit-code c0d3eb00f94f938dba0e472232c55ab1b3b76006 HEAD -- . ':!v52_cf_history_candidate.py' ':!test_v52_cf_history_candidate.py' ':!v52-cf-history-candidate.mjs' ':!test-v52-cf-history-candidate.mjs' ':!V5.2-CF-HISTORY.md' ':!.github/workflows/v52-cf-history-candidate.yml'
+      - run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python contract_history.py && python -m unittest -v test_v52_cf_session_diagnostic test_v52_cf_history_candidate
+  audit:
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: node v52-cf-history-candidate.mjs
+        env:
+          AUDIT_SYMBOL: CF2705
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v52-cf-history-candidate
+          path: v52-cf-candidate-results/
+          retention-days: 14
+          if-no-files-found: warn
