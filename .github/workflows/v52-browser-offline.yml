@@ -1,0 +1,40 @@
+name: V5.2 browser and historical public-report offline acceptance
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v52-browser-offline.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v52-browser-offline
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Freeze prior source files
+        run: git diff --exit-code 8c88d976fcef29da7b377a7f177b198852330236 HEAD -- . ':!test-v52-browser.mjs' ':!V5.2-BROWSER.md' ':!.github/workflows/v52-browser-offline.yml'
+      - name: Existing offline checks
+        run: node test-v52-offline.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: market-report
+          run-id: 49002388213
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/v52-existing-public-report
+      - name: Install pinned free browser test dependency
+        run: npm install --no-save --no-package-lock playwright@1.51.1 && npx playwright install --with-deps chromium
+      - name: Browser test (loopback only)
+        run: node test-v52-browser.mjs "$RUNNER_TEMP/v52-existing-public-report/report.json"
+      - name: Remove imported report
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/v52-existing-public-report"
