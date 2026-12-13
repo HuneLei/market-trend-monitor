@@ -54,6 +54,30 @@ try{
     await page.reload();await waitText(page,'status','合成报告');
    });
   }
+  if(size.width===390){
+   await check('new_import_supersedes_pending',async()=>{
+    await page.reload();await waitText(page,'status','合成报告');
+    await page.evaluate(()=>{const old=File.prototype.text;window.__reads=[];File.prototype.text=function(){const self=this;return new Promise((resolve,reject)=>window.__reads.push({resolve:()=>old.call(self).then(resolve,reject),reject:()=>reject(new Error('synthetic read failure'))}));};});
+    await page.locator('#report').setInputFiles(actualPath);await page.waitForFunction(()=>window.__reads.length===1);
+    await setFile(page,fixture());await page.waitForFunction(()=>window.__reads.length===2);
+    await page.evaluate(()=>window.__reads[1].resolve());await waitText(page,'preview','CF2705');
+    await page.evaluate(()=>window.__reads[0].resolve());await page.waitForTimeout(250);
+    assert.ok((await page.locator('#preview').innerText()).includes('CF2705'));assert.ok(!(await page.locator('#preview').innerText()).includes('EG2701'));
+   });
+   await check('demo_supersedes_pending',async()=>{
+    await page.locator('#report').setInputFiles(actualPath);await page.waitForFunction(()=>window.__reads.length===3);
+    await page.locator('#demo').click();await waitText(page,'status','合成报告');
+    await page.evaluate(()=>window.__reads[2].resolve());await page.waitForTimeout(250);
+    await waitText(page,'status','合成报告');assert.ok((await page.locator('#preview').innerText()).includes('CF2705'));
+   });
+   await check('stale_read_error_after_clear',async()=>{
+    await page.locator('#report').setInputFiles(actualPath);await page.waitForFunction(()=>window.__reads.length===4);
+    await page.locator('#clear').click();await waitText(page,'status','已清空');
+    await page.evaluate(()=>window.__reads[3].reject());await page.waitForTimeout(250);
+    await waitText(page,'status','已清空');assert.equal(await page.locator('#preview').innerText(),'');
+   });
+   await page.reload();await waitText(page,'status','合成报告');
+  }
   await check('no_page_errors_'+size.width,async()=>assert.deepEqual(errors,[]));
   await context.close();
  }

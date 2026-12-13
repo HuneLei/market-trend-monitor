@@ -22,9 +22,9 @@ jobs:
         with:
           node-version: '22'
       - name: Freeze prior source files
-        run: git diff --exit-code 8c88d976fcef29da7b377a7f177b198852330236 HEAD -- . ':!test-v52-browser.mjs' ':!V5.2-BROWSER.md' ':!.github/workflows/v52-browser-offline.yml'
+        run: git diff --exit-code 8c88d976fcef29da7b377a7f177b198852330236 HEAD -- . ':!v52-workbench-ui.mjs' ':!test-v52-browser.mjs' ':!V5.2-BROWSER.md' ':!.github/workflows/v52-browser-offline.yml'
       - name: Existing offline checks
-        run: node test-v52-offline.mjs
+        run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs && python contract_history.py && node test-v52-offline.mjs
       - uses: actions/download-artifact@v4
         with:
           name: market-report
