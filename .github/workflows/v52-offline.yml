@@ -1,0 +1,30 @@
+name: V5.2 offline stages 2-5 regression
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v52-offline.yml
+permissions:
+  contents: read
+concurrency:
+  group: v52-offline
+  cancel-in-progress: false
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify all previous files frozen
+        run: git diff --exit-code 86265aa73d78945792dce10688532689ea846554 HEAD -- . ':!v52-quality.mjs' ':!v52-chart.mjs' ':!v52-report.mjs' ':!v52-workbench.mjs' ':!v52-fixture.mjs' ':!v52-workbench.html' ':!v52-workbench.css' ':!v52-workbench-ui.mjs' ':!test-v52-offline.mjs' ':!V5.2-OFFLINE.md' ':!.github/workflows/v52-offline.yml'
+      - name: Existing offline regressions
+        run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs && python contract_history.py
+      - name: V5.2 stage 2-5 offline checks
+        run: |
+          for f in v52-quality.mjs v52-chart.mjs v52-report.mjs v52-workbench.mjs v52-fixture.mjs v52-workbench-ui.mjs test-v52-offline.mjs; do node --check "$f"; done
+          node test-v52-offline.mjs

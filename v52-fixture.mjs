@@ -1,0 +1,7 @@
+// Synthetic public report schema fixture; no actual price series.
+export function fixture(){
+ const symbol='CF2705',ps=[15,60],results=ps.map(period=>({symbol,period,status:'PROVISIONAL',grade:'C_TQ_PRIMARY',formalSignalsEnabled:false,productionEligible:false,lastTime:'2026-12-11 23:00:00',candleCount:983,marketState:{state:'RANGE'},direction:1}));
+ const periods=results.map(b=>({period:b.period,baseline:{status:b.status,grade:b.grade},shadowStatus:'OK',formalSignalsEnabled:false,causality:{passed:true},evidence:{missingCount:0,aggregation:{matched:162,comparable:162,latest:'MATCH',mismatch:0,incomplete:0}},advanced:{state:'RANGE',direction:1,lifecycle:{phase:'RANGE'},latestEvents:[{type:'H2',status:'CANDIDATE'}]}}));
+ const context={status:'RESEARCH_ONLY',formalSignalsEnabled:false,directionAlignment:{direction:1},trendEnvironmentAlignment:{direction:0},temporalAlignment:true,score:{score:42,blockers:['NO_CLOSED_TRIGGER','ROOM_LT_2R_OR_UNKNOWN']},advancedRiskGate:'BLOCKED'};
+ return {version:'5.1-hybrid-research',query:{symbol,periods:ps},integration:{status:'RESEARCH_ONLY',sameSnapshot:true,collectorInvocations:1,publicHistoryExport:false,publicChartExport:false,formalSignalsEnabled:false},formalSignalsEnabled:false,eligibleForPromotion:false,results,hybrid:{version:'V5.1-wide-shadow',symbol,formalSignalsEnabled:false,eligibleForPromotion:false,chartPolicy:{status:'DISABLED_PUBLIC_EXPORT',publicExport:false},periods,contextComparisons:{allPeriods:context,standard15M60M:context}}};
+}
