@@ -1,4 +1,4 @@
-name: A-share and index on-demand research
+name: Equity V2.1 Tencent-only on-demand research
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +12,8 @@ on:
       - equity-query.json
       - equity-analyze.mjs
       - test-equity.mjs
+      - test-equity-tencent-only.mjs
+      - equity-v21-precision.mjs
       - .github/workflows/equity-on-demand.yml
 permissions:
   contents: read
@@ -26,6 +28,10 @@ jobs:
           node-version: '22'
       - run: node --check equity-analyze.mjs
       - run: node test-equity.mjs
+      - run: node test-equity-transport.mjs
+      - run: node test-equity-accuracy.mjs
+      - run: node test-equity-v21-precision.mjs
+      - run: node test-equity-tencent-only.mjs
       - run: node equity-analyze.mjs
         env:
           EQUITY_QUERY_TEXT: ${{ inputs.query }}

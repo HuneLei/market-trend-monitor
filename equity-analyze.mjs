@@ -4,10 +4,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {analyze} from './analyze.mjs';
 import {requestEquityJson} from './equity-transport.mjs';
-import {cacheConfig,archiveSnapshot} from './equity-cache.mjs';
-import {chartConfig,writePrivateCharts} from './equity-chart.mjs';
-import {fetchSina,chooseEquitySources} from './equity-sina.mjs';
-import {aggregateFive,compareAggregate,fieldDiff,calendarDiagnostic} from './equity-accuracy.mjs';
+import {chooseEquitySources} from './equity-sina.mjs'; // historical pure comparator, never fetches
+import {strictDecodedRows} from './equity-v21-precision.mjs';
+import {aggregateFive,compareAggregate,calendarDiagnostic} from './equity-accuracy.mjs';
 import {marketState,patternResearch} from './price-action-v4.mjs';
 
 export function parseEquityQuery(input){
@@ -52,7 +51,7 @@ export function decodeEastmoney(payload,symbol){
  return d.klines.map(x=>{const r=x.split(',');return [r[0],r[1],r[3],r[4],r[2]];});
 }
 export function validateRows(raw,p,now){
- if(!Array.isArray(raw)||!raw.length)throw Error('NO_BARS');
+ strictDecodedRows(raw);
  const slots=sessionEnds(p),rows=[];let prev=-Infinity,excluded=0;
  for(const a of raw){
   const ts=timestamp(a[0],p),[open,high,low,close]=a.slice(1,5).map(Number);
@@ -85,76 +84,59 @@ export function compareOHLC(a,b){
  return {overlap,matched,matchRate:overlap?matched/overlap:null,latestSameTime:last.ts===other.ts,latestMatch:last.ts===other.ts&&['open','high','low','close'].every(k=>Math.abs(last[k]-other[k])<=.00001)};
 }
 export function chooseSources(sources){return chooseEquitySources(sources,compareOHLC);}
-async function tencent(symbol,p){
+async function tencent(symbol,p,fetcher){
  const s=symbol.toLowerCase(),param=p==='D'?s+',day,,,320,':s+',m'+p+',,320';
  const route=p==='D'?'/appstock/app/fqkline/get':'/appstock/app/kline/mkline';
  const urls=['https://ifzq.gtimg.cn','https://web.ifzq.gtimg.cn'].map(host=>host+route+'?param='+encodeURIComponent(param));
- const r=await requestEquityJson(urls);
+ const r=await requestEquityJson(urls,{fetcher});
  try{return {raw:decodeTencent(r.json,symbol,p),transport:r.transport};}
  catch(e){throw Object.assign(e,{transport:r.transport,stage:'DECODE'});}
 }
-async function eastmoney(symbol,p){
- const params=new URLSearchParams({secid:(symbol.startsWith('SH')?'1.':'0.')+symbol.slice(2),klt:String(p==='D'?101:p),fqt:'0',lmt:'320',end:'20500101',fields1:'f1,f2,f3,f4,f5,f6',fields2:'f51,f52,f53,f54,f55'});
- const r=await requestEquityJson(['https://push2his.eastmoney.com/api/qt/stock/kline/get?'+params]);
- try{return {raw:decodeEastmoney(r.json,symbol),transport:r.transport};}
- catch(e){throw Object.assign(e,{transport:r.transport,stage:'DECODE'});}
+// Tencent-only runtime. Legacy comparators remain for offline historical regression only.
+export function singleSourceGate(period,native,five,daily,now){
+ if(native?.status!=='OK')return {status:'BLOCKED',reason:native?.error??'TENCENT_UNAVAILABLE'};
+ const out={status:'PROVISIONAL',grade:period==='D'||period===5?'TENCENT_SINGLE_SOURCE_NATIVE':'TENCENT_SINGLE_SOURCE_AGGREGATED_CHECK',independentOHLC:false,sourceMode:'TENCENT_ONLY'};
+ if(period==='D')return out;
+ if(daily?.status!=='OK')return {...out,status:'BLOCKED',reason:'DAILY_INTRADAY_DATE_UNCONFIRMED'};
+ const latest=day(native.rows.at(-1).ts),d=day(daily.rows.at(-1).ts),today=day(now);
+ if(!(latest===today&&minute(now)<902)&&latest!==d)return {...out,status:'BLOCKED',reason:'DAILY_INTRADAY_DATE_UNCONFIRMED'};
+ const calendar=calendarDiagnostic(native.rows,daily.rows,period,now);
+ out.calendar=calendar;
+ if(calendar.missingDailyDates||calendar.extraIntradayDates||calendar.latestSlotOK===false)return {...out,status:'BLOCKED',reason:'SAME_SOURCE_CALENDAR_OR_SLOT_CONFLICT'};
+ if(period!==5){
+  if(five?.status!=='OK')return {...out,status:'BLOCKED',reason:'TENCENT_5M_REQUIRED'};
+  const agg=compareAggregate(aggregateFive(five.rows,period,now),native.rows,period);
+  out.aggregation=agg;
+  if(agg.status!=='DIAGNOSTIC_MATCH')return {...out,status:'BLOCKED',reason:'TENCENT_AGGREGATION_CONFLICT_OR_INSUFFICIENT_OVERLAP'};
+ }
+ return out;
 }
-async function collect(provider,fn,symbol,p,now){
- let transport;
- try{const r=await fn(symbol,p);transport=r.transport;return {provider,status:'OK',transport,meta:r.meta,...validateRows(r.raw,p,now)};}
- catch(e){return {provider,status:'FAILED',stage:e.stage??(transport?'VALIDATE':'TRANSPORT'),error:/^[A-Z0-9_]+$/.test(e.message)?e.message:e.name,transport:e.transport??transport??null};}
-}
-export async function runEquity(input){
- const q=parseEquityQuery(input),now=Date.now(),results=[],series=new Map();
- const cache=cacheConfig(path.dirname(fileURLToPath(import.meta.url)));
- const collectPeriods=[...new Set(['D',...(q.periods.some(p=>[15,30,60].includes(p))?[5]:[]),...q.periods])];
+export async function runEquity(input,{fetcher=globalThis.fetch,now=Date.now()}={}){
+ const q=parseEquityQuery(input),results=[],series=new Map();
+ const collectPeriods=[...new Set(['D',...(q.periods.some(p=>p!=='D')?[5]:[]),...q.periods])];
  for(const p of collectPeriods){
-  const sources=await Promise.all([collect('TENCENT',tencent,q.symbol,p,now),collect('EASTMONEY',eastmoney,q.symbol,p,now),collect('SINA',fetchSina,q.symbol,p,now)]);
-  series.set(p,sources);
-  const chosen=chooseSources(sources),legacy=chooseSources(sources.filter(x=>x.provider!=='SINA')),sourceGate={status:chosen.status,grade:chosen.grade,reason:chosen.reason,legacyStatus:legacy.status,legacyGrade:legacy.grade,legacyReason:legacy.reason,pairComparisons:chosen.pairComparisons},diagnostics=sources.map(({rows,...x})=>({...x,count:rows?.length??0,latest:rows?.at(-1)?.time??null}));
-  if(chosen.status!=='PROVISIONAL'){results.push({period:p,status:'BLOCKED',reason:chosen.reason,comparison:chosen.comparison,sourceGate,diagnostics});continue;}
+  let transport;
   try{
-   const rows=chosen.selected.rows,r=analyze(rows);
-   const {lastOHLC,zones,...derived}=r;
-   results.push({period:p,status:'PROVISIONAL',source:chosen.selected.provider,grade:chosen.grade,comparison:chosen.comparison,sourceGate,diagnostics,...derived,lastOHLC,marketState:marketState(rows,r),patternResearch:patternResearch(rows,r)});
-  }catch(e){results.push({period:p,status:'BLOCKED',reason:'ANALYSIS_FAILED',diagnostics});}
+   const r=await tencent(q.symbol,p,fetcher);transport=r.transport;
+   series.set(p,{provider:'TENCENT',status:'OK',transport,...validateRows(r.raw,p,now)});
+  }catch(e){series.set(p,{provider:'TENCENT',status:'FAILED',stage:e.stage??(transport?'VALIDATE':'TRANSPORT'),error:/^[A-Z0-9_]+$/.test(e.message)?e.message:'UNCLASSIFIED_ERROR',transport:e.transport??transport??null});}
  }
- // V1.3 diagnostics only: retain the existing selection gate and never substitute aggregated bars.
- for(const r of results){
-  const sources=series.get(r.period)??[],good=sources.filter(s=>s.status==='OK'),pairs=[],sameSource=[],calendar=[];
-  for(let i=0;i<good.length;i++)for(let j=i+1;j<good.length;j++){
-   pairs.push({providers:[good[i].provider,good[j].provider],...fieldDiff(good[i].rows,good[j].rows,r.period)});
-  }
-  for(const s of good){
-   const low=series.get(5)?.find(x=>x.provider===s.provider&&x.status==='OK');
-   if(low&&r.period!==5){
-    const a=aggregateFive(low.rows,r.period,now);
-    sameSource.push({provider:s.provider,...compareAggregate(a,s.rows,r.period),lowCount:low.rows.length,scope:'SAME_PROVIDER_ONLY'});
-   }
-   const d=series.get('D')?.find(x=>x.provider===s.provider&&x.status==='OK');
-   if(d&&r.period!=='D')calendar.push({provider:s.provider,...calendarDiagnostic(s.rows,d.rows,r.period,now)});
-  }
-  r.accuracy={pairs,sameSource,calendar,mode:'SHADOW_DIAGNOSTIC_ONLY',sourceGateUnchanged:true};
+ const daily=series.get('D'),five=series.get(5);
+ // Native daily bars and intraday aggregates may differ in auction coverage. Explicit diagnostic only;
+ // daily data never certified by a short 5M window, and no derived daily prices are substituted.
+ const dailyAggregation=daily?.status==='OK'&&five?.status==='OK'?compareAggregate(aggregateFive(five.rows,'D',now),daily.rows,'D'):null;
+ for(const p of q.periods){
+  const native=series.get(p),gate=singleSourceGate(p,native,five,daily,now);
+  const {rows,...diagnostic}=native??{};
+  const diagnostics=[{...diagnostic,count:rows?.length??0,latest:rows?.at(-1)?.time??null}];
+  const shared={period:p,source:'TENCENT',sourceGate:gate,diagnostics,formalSignalsEnabled:false,chartStatus:'BLOCKED_SINGLE_SOURCE',cache:{status:'DISABLED_SINGLE_SOURCE',usedForAnalysis:false}};
+  if(gate.status!=='PROVISIONAL'){results.push({...shared,status:'BLOCKED',reason:gate.reason});continue;}
+  try{
+   const r=analyze(rows),{lastOHLC,zones,...derived}=r;
+   results.push({...shared,status:'PROVISIONAL',grade:gate.grade,...derived,lastOHLC,marketState:marketState(rows,r),patternResearch:patternResearch(rows,r)});
+  }catch(e){results.push({...shared,status:'BLOCKED',reason:'ANALYSIS_FAILED'});}
  }
- const daily=results.find(x=>x.period==='D');
- for(const r of results.filter(x=>x.period!=='D'&&x.status==='PROVISIONAL')){
-  const latest=r.lastTime.slice(0,10),today=day(now),d=daily?.lastTime?.slice(0,10);
-  const expectedToday=latest===today&&minute(now)<902;
-  if(daily?.status!=='PROVISIONAL'||(!expectedToday&&latest!==d)){
-   r.status='BLOCKED';r.reason='DAILY_INTRADAY_DATE_UNCONFIRMED';
-   // Do not expose derived analysis of blocked periods.
-   for(const k of Object.keys(r))if(!['period','status','reason','diagnostics','source','grade','comparison','sourceGate','accuracy'].includes(k))delete r[k];
-  }
- }
- // Local archival writes only after the final live analysis gate. Cached prices never enter analysis.
- for(const r of results.filter(x=>q.periods.includes(x.period))){
-  const eligible=r.status==='PROVISIONAL'&&['DUAL_SOURCE_CORROBORATED','TRIPLE_SOURCE_CORROBORATED'].includes(r.grade);
-  const archive=cache.status!=='ENABLED'?[]:eligible?(series.get(r.period)??[]).filter(x=>x.status==='OK').map(x=>({provider:x.provider,...archiveSnapshot(cache,{symbol:q.symbol,provider:x.provider,period:r.period},x.rows,now,r.grade)})):[];
-  r.cache={status:cache.status!=='ENABLED'?cache.status:eligible?'ARCHIVE_CHECKED':'SKIPPED_DATA_GATE',archive,usedForAnalysis:false};
- }
- const chart=writePrivateCharts(chartConfig(path.dirname(fileURLToPath(import.meta.url))),{symbol:q.symbol,results:results.filter(x=>q.periods.includes(x.period)),series,now});
- for(const r of results.filter(x=>q.periods.includes(x.period)))r.chartStatus=chart.records.find(x=>x.period===r.period)?.status??'NOT_RENDERED';
- return {version:'equity-1.5-research',query:q,generatedAt:new Date(now).toISOString(),results:results.filter(x=>q.periods.includes(x.period)),dailyReference:{status:daily?.status??'BLOCKED',lastTime:daily?.lastTime??null},auxiliary5M:!q.periods.includes(5)?results.find(x=>x.period===5)?.diagnostics??null:null,chartPolicy:chart,cachePolicy:{status:cache.status,mode:'LOCAL_APPEND_ONLY_ARCHIVE',usedForAnalysis:false,networkRequestReduction:false},formalSignalsEnabled:false,limitations:['Historical chart export is local-only after explicit provider license confirmation; disabled in CI. No public historical series or chart export. Only dual/triple corroborated live periods eligible.','Local archive requires explicit permission and private directory; disabled in CI. No cache substitution, no reduced network fetch yet.','5M aggregation and field/calendar diagnostics do not override original source gate. Limited 5M history, incomplete buckets omitted; no official calendar or auction attribution.','Unadjusted prices only; corporate actions not independently verified.','Sina identity is request-scoped, not independently echoed; never accepted alone. All available valid source pairs must pass unchanged thresholds; no majority override.','Unofficial endpoints may fail or lag; no official calendar/suspension verification. Session checks do not certify omitted whole trading days.','Shared PA engine heuristics not validated for equities. No futures scoring, sizing, backtest or orders.']};
+ return {version:'equity-2.1-tencent-research',query:q,generatedAt:new Date(now).toISOString(),sourceMode:'TENCENT_ONLY',providers:['TENCENT'],collection:{plannedPeriods:collectPeriods,providerCalls:collectPeriods.length,successfulPeriods:[...series.values()].filter(x=>x.status==='OK').length,requestAttempts:[...series.values()].reduce((n,x)=>n+(x.transport?.attempts?.length??0),0)},results,dailyReference:{status:daily?.status==='OK'?'PROVISIONAL':'BLOCKED',lastTime:daily?.rows?.at(-1)?.time??null,aggregation:dailyAggregation,aggregationMode:'DIAGNOSTIC_ONLY_NO_OFFICIAL_AUCTION_VERIFICATION'},auxiliary5M:{status:five?.status??'NOT_REQUESTED',count:five?.rows?.length??0},chartPolicy:{status:'DISABLED_SINGLE_SOURCE',publicExport:false},cachePolicy:{status:'DISABLED_SINGLE_SOURCE',usedForAnalysis:false},independentOHLC:false,calendarVerified:false,productionEligible:false,formalSignalsEnabled:false,limitations:['Tencent only; no independent cross-source price certification. Previous multi-source NO_GO is unchanged.','Native unadjusted candidate data; corporate actions, calendar and auction rules not independently verified.','5M and D native checks are not independent accuracy tests; higher intraday periods require same-source aggregation >=95%, >=20 overlaps, exact latest OHLC. Daily versus 5M is a diagnostic only because auction coverage and short overlap are unverified.','No raw historical export, charts or cache; data licence remains unconfirmed.','No formal signals, orders, or equity backtest.']};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  await import('./test-equity-transport.mjs');
@@ -164,7 +146,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
  const input=process.env.EQUITY_QUERY_TEXT?.trim()||process.argv.slice(2).join(' ')||JSON.parse(fs.readFileSync('equity-query.json','utf8'));
  const r=await runEquity(input);
  fs.mkdirSync('equity-reports',{recursive:true});fs.writeFileSync('equity-reports/report.json',JSON.stringify(r,null,2));
- const md=['# '+r.query.symbol+' 股票/指数研究报告','','不复权；正式交易信号关闭。','| 周期 | 状态 | 来源 | 最新收盘时间 | 收盘 | EMA20 | 市场环境 |','|---|---|---|---|---:|---:|---|',...r.results.map(x=>'| '+[x.period,x.status,x.source??x.reason,x.lastTime??'—',x.lastOHLC?.close??'—',x.ema20??'—',x.marketState?.state??'—'].join(' | ')+' |'),'','## 限制',...r.limitations.map(x=>'- '+x)].join('\n');
+ const md=['# '+r.query.symbol+' 股票/指数研究报告','','腾讯单源研究；未经独立行情认证；正式交易信号关闭。','| 周期 | 状态 | 来源 | 最新收盘时间 | 收盘 | EMA20 | 市场环境 |','|---|---|---|---|---:|---:|---|',...r.results.map(x=>'| '+[x.period,x.status,x.source??x.reason,x.lastTime??'—',x.lastOHLC?.close??'—',x.ema20??'—',x.marketState?.state??'—'].join(' | ')+' |'),'','## 限制',...r.limitations.map(x=>'- '+x)].join('\n');
  fs.writeFileSync('equity-reports/report.md',md);if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,md);
  console.log('EQUITY_REPORT_BEGIN');console.log(JSON.stringify(r));console.log('EQUITY_REPORT_END');
  if(r.results.some(x=>x.status!=='PROVISIONAL'))process.exitCode=1;

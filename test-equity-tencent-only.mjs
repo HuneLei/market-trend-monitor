@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import {runEquity,validateRows,sessionEnds,singleSourceGate} from './equity-analyze.mjs';
+import {aggregateFive} from './equity-accuracy.mjs';
+const now=Date.parse('2026-12-12T10:00:00+08:00'), M=60000;
+const days=[];for(let t=Date.parse('2026-06-01T00:00:00+08:00');t<now;t+=86400000){const d=new Date(t+8*3600000);if(![0,6].includes(d.getUTCDay()))days.push(t);}
+const raw=p=>days.flatMap((t,i)=>sessionEnds(p).map(m=>{const v=100+i/100;return [new Date(t+m*M+8*3600000).toISOString().slice(0,16).replace('T',' '),v.toFixed(2),(v+1).toFixed(2),(v-1).toFixed(2),v.toFixed(2)];})).slice(-320);
+let calls=[];
+const mock=async url=>{const u=new URL(url);calls.push(u.hostname);assert.ok(['ifzq.gtimg.cn','web.ifzq.gtimg.cn'].includes(u.hostname));const [sym,k]=u.searchParams.get('param').split(',');const p=k==='day'?'D':Number(k.slice(1));return new Response(JSON.stringify({code:0,data:{[sym]:{[k]:raw(p).map(r=>[r[0],r[1],r[4],r[2],r[3]])}}}));};
+const r=await runEquity({symbol:'SH601179',periods:[5,15,30,60,'D']},{fetcher:mock,now});
+assert.equal(r.version,'equity-2.1-tencent-research');assert.deepEqual(r.providers,['TENCENT']);assert.equal(calls.length,5);assert.equal(r.collection.providerCalls,5);
+assert.equal(r.results.length,5);assert.ok(r.results.every(x=>x.status==='PROVISIONAL'),JSON.stringify(r.results.map(x=>[x.period,x.status,x.reason])));
+assert.ok(r.results.every(x=>x.grade.startsWith('TENCENT_SINGLE_SOURCE')));assert.equal(r.independentOHLC,false);assert.equal(r.formalSignalsEnabled,false);assert.equal(r.productionEligible,false);
+assert.equal(r.chartPolicy.publicExport,false);assert.equal(r.cachePolicy.usedForAnalysis,false);
+const native=p=>({status:'OK',rows:validateRows(raw(p),p,now).rows});
+const five=native(5),daily=native('D'),sixty=native(60);
+assert.equal(singleSourceGate(60,sixty,five,daily,now).status,'PROVISIONAL');
+assert.equal(singleSourceGate(60,sixty,{status:'FAILED'},daily,now).reason,'TENCENT_5M_REQUIRED');
+assert.equal(singleSourceGate(60,sixty,five,{status:'FAILED'},now).reason,'DAILY_INTRADAY_DATE_UNCONFIRMED');
+const changed={status:'OK',rows:sixty.rows.map((x,i)=>i===sixty.rows.length-1?{...x,high:x.high+1}:x)};
+assert.equal(singleSourceGate(60,changed,five,daily,now).reason,'TENCENT_AGGREGATION_CONFLICT_OR_INSUFFICIENT_OVERLAP');
+assert.throws(()=>validateRows(raw(5).map((x,i)=>i===0?[x[0],true,x[2],x[3],x[4]]:x),5,now),/STRICT_INVALID/);
+assert.equal(singleSourceGate(5,{status:'FAILED',error:'NETWORK_ERROR'},five,daily,now).status,'BLOCKED');
+calls=[];const d=await runEquity('SH000001 D',{fetcher:mock,now});assert.equal(calls.length,1);assert.equal(d.results[0].status,'PROVISIONAL');
+console.log('EQUITY_TENCENT_ONLY_TESTS passed (mocked transport, strict types, daily date, aggregation, no alternate providers)');
