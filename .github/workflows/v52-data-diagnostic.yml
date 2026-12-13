@@ -1,0 +1,61 @@
+name: V5.2 targeted futures data diagnostics
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/v52-data-diagnostic.yml
+permissions:
+  contents: read
+concurrency:
+  group: v52-data-diagnostic
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify all existing files unchanged
+        run: |
+          git diff --exit-code 8c8964f556aad05cb4c3ec574484b3ffed354b9e HEAD -- . ':!v52-data-diagnostic.mjs' ':!v52-data-diagnostic-audit.mjs' ':!test-v52-data-diagnostic.mjs' ':!V5.2-STAGE1.md' ':!.github/workflows/v52-data-diagnostic.yml'
+      - run: node test-v51-shadow.mjs
+      - run: node test-v51-wide.mjs
+      - run: node test-v51-report.mjs
+      - run: node test-v51-daily.mjs
+      - run: node test-v52-data-diagnostic.mjs
+  audit:
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        symbol: [I2705, CF2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python -m py_compile tq_collect.py
+      - run: node v52-data-diagnostic-audit.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v52-diagnostic-${{ matrix.symbol }}
+          path: v52-diagnostic-results/
+          retention-days: 14
+          if-no-files-found: warn
