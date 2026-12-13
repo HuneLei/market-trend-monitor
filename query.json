@@ -1,5 +1,5 @@
 {
-  "symbol": "EG2701",
+  "symbol": "RU2705",
   "periods": [
     15,
     60
@@ -7,5 +7,5 @@
   "profile": "QUICK",
   "backtest": false,
   "crossCheck": true,
-  "requestId": "eg2701-15-60-20261212"
+  "requestId": "ru2705-15-60-20261213"
 }
