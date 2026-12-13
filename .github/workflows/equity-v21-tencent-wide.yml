@@ -1,0 +1,77 @@
+name: Equity V2.1 Tencent-only twenty-security audit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/equity-v21-tencent-wide.yml
+permissions:
+  contents: read
+concurrency:
+  group: equity-v21-tencent-wide
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify frozen engines and queries
+        run: git diff --exit-code c82bc2c27fd6963ce1a3f26333f97001dfcb467c HEAD -- equity-analyze.mjs equity-transport.mjs equity-sina.mjs equity-accuracy.mjs equity-v21-precision.mjs equity-cache.mjs equity-chart.mjs equity-query.json equity-v16-config.json analyze.mjs price-action-v4.mjs v51-daily.mjs tq_collect.py query.json .github/workflows/on-demand.yml .github/workflows/equity-on-demand.yml
+      - run: node test-equity.mjs
+      - run: node test-equity-transport.mjs
+      - run: node test-equity-accuracy.mjs
+      - run: node test-equity-v21-precision.mjs
+      - run: node test-equity-tencent-only.mjs
+      - run: node test-equity-v21-tencent-wide.mjs
+  audit:
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        symbol: [SH601179, SH600519, SH600036, SH600900, SZ000001, SZ002555, SZ000858, SZ002415, SZ300007, SZ300750, SZ300059, SZ300124, SH688981, SH688111, SH688012, SH688041, SH000001, SZ399001, SH000300, SZ399006]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node equity-v21-tencent-wide.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: equity-v21-wide-${{ matrix.symbol }}
+          path: equity-v21-wide-results/
+          retention-days: 14
+          if-no-files-found: warn
+  summarize:
+    needs: [self-test, audit]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: equity-v21-wide-*
+          path: equity-v21-wide-artifacts
+        continue-on-error: true
+      - run: node summarize-equity-v21-tencent-wide.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: equity-v21-tencent-summary
+          path: equity-v21-wide-summary/
+          retention-days: 14
+          if-no-files-found: warn
