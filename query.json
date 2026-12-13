@@ -4,8 +4,8 @@
     15,
     60
   ],
-  "profile": "QUICK",
-  "backtest": false,
+  "profile": "RESEARCH",
+  "backtest": true,
   "crossCheck": true,
-  "requestId": "ru2705-15-60-20261213"
+  "requestId": "ru2705-15-60-backtest-20261213"
 }
