@@ -1,0 +1,5 @@
+import assert from 'node:assert/strict';import fs from 'node:fs';import {timing,buildEntry,COHORT} from './v52-stage2-timing.mjs';
+const t=Date.parse('2026-12-14T15:00:00+08:00'),now=t+20*60000,b={ts:t,startTs:t-60*60000,open:10,high:11,low:9,close:10},prev={...b,ts:t-60*60000,startTs:t-120*60000};
+for(const p of [15,30,60]){const a=timing([prev,b],[prev,b],[prev,b].filter(r=>r.ts+p*60000<=now),p,now);assert.equal(a.targetExcludedAtCheckpoint,p>20);assert.equal(a.targetSecondaryPresent,true);assert.equal(a.targetSameTimeFieldMatches.close,true);assert.equal(a.endLabelEvidence.exact,2);assert.equal(a.startLabelEvidence.overlap,1);assert.ok(!JSON.stringify(a).includes('"open":10'));}
+const source=fs.readFileSync('analyze.mjs','utf8');for(const s of COHORT){const e=buildEntry(source,s);assert.ok(e.includes("['v52_stage2_reference.py']"));assert.ok(e.includes('const secondary=n.rows.filter(r=>r.ts+period*60000<=NOW);'));assert.ok(!e.includes("fs.mkdirSync('reports'"));}
+assert.throws(()=>buildEntry(source,'CF2705'));assert.throws(()=>buildEntry('changed','I2705'));console.log('V52_STAGE2_TIMING_TESTS passed');
