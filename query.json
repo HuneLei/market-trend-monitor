@@ -1,5 +1,5 @@
 {
-  "symbol": "SH2701",
+  "symbol": "EG2701",
   "periods": [
     15,
     60
@@ -7,5 +7,6 @@
   "profile": "QUICK",
   "backtest": false,
   "crossCheck": true,
-  "requestId": "sh2701-15-60-20261214-1501"
+  "engine": "HYBRID",
+  "requestId": "eg2701-15-60-v52-20261214"
 }
