@@ -1,0 +1,77 @@
+name: V5.2 stage 6 restricted integration and evidence regression
+on:
+  push:
+    paths:
+      - .github/workflows/v52-stage6-integration.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v52-stage6-integration
+  cancel-in-progress: false
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Freeze all existing files
+        run: git diff --exit-code 525e42c8f591b464f9b87424858c66ee2ead0df3 HEAD -- . ':!v52-integrated.mjs' ':!v52-integrated-cli.mjs' ':!v52-integrated.html' ':!v52-integrated.css' ':!v52-integrated-ui.mjs' ':!test-v52-integration.mjs' ':!test-v52-integration-browser.mjs' ':!v52-stage6-evidence.mjs' ':!V5.2-STAGE6.md' ':!.github/workflows/v52-stage6-integration.yml'
+      - name: Existing algorithm and presentation regression
+        run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs && node test-v52-wide-regression-20261214.mjs && node test-v52-stage2-timing.mjs && node test-v52-time-semantics-candidate.mjs && node test-v52-stage2-buckets.mjs && node test-v52-offline.mjs && node test-v52-stage3-patterns.mjs && python contract_history.py
+      - name: Original Python candidate regression
+        run: |
+          python -m pip install 'tqsdk==3.10.6'
+          python -m unittest -v test_v52_cf_session_diagnostic test_v52_cf_history_candidate
+      - name: Verify fixed historical artifact archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/v52-stage6"
+          mkdir -p "$dir"
+          while read -r id name member digest; do
+            curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$dir/$name.zip"
+            printf '%s  %s\n' "$digest" "$dir/$name.zip" | sha256sum --check
+            python - "$dir" "$name" "$member" <<'PY'
+          import pathlib,sys,zipfile
+          d=pathlib.Path(sys.argv[1]); name=sys.argv[2]; member=sys.argv[3]
+          with zipfile.ZipFile(d/(name+'.zip')) as z:
+              assert member in z.namelist()
+              assert z.getinfo(member).file_size<2*1024*1024
+              (d/(name+'.json')).write_bytes(z.read(member))
+          PY
+          done <<'EOF'
+          16726986234 stage1 summary.json fc2ffd9eeae31d1a6a27b9c249720056a81e5fe9b2b37101b6a50e36fa0d1b3f
+          16728281796 SH2701 SH2701.json c8aa46d21b6088dc5368d3c26c8612ad855a1626590ecde7ed2a8bf4b4039261
+          16727998161 I2705 I2705.json e68e90a9497dc7672b0d650cc2e62f6fe7a351f95718abb6c15a1751b7f09725
+          16729240292 AU2702 AU2702.json 3bbd49e933628950d47831f86bc99880d8f70347c0c81f2dd4559220781799ea
+          16731489731 bucket-SH2701 SH2701.json a17661c53871e7d287a2e44d61f0eb4de93bcd6e6073556d8f6fb31c8d7d609a
+          16732018610 bucket-AU2702 AU2702.json 381f0a796ffc55e6a9498ba929283a23a824620e42de6e22d22238cc96c117d8
+          16629165346 EG2701 report.json e8723fd4d676250d483b6142b1479dff7ff1db8e24ad2b62acad9cd50272bc77
+          EOF
+      - name: Historical evidence replay and restricted interface tests
+        run: |
+          node v52-time-candidate-replay.mjs "$RUNNER_TEMP/v52-stage6"
+          node v52-stage6-evidence.mjs "$RUNNER_TEMP/v52-stage6"
+          node test-v52-integration.mjs "$RUNNER_TEMP/v52-stage6/EG2701.json"
+          node v52-integrated-cli.mjs "$RUNNER_TEMP/v52-stage6/EG2701.json" HYBRID >/dev/null
+          node v52-integrated-cli.mjs "$RUNNER_TEMP/v52-stage6/EG2701.json" V41_ONLY >/dev/null
+      - name: Generate synthetic fixture (never real report data)
+        run: node v52-stage3-generate.mjs "$RUNNER_TEMP/v52-stage3-generated.mjs"
+      - name: Install pinned browser dependency
+        run: npm install --no-save --no-package-lock playwright@1.51.1 && npx playwright install --with-deps chromium
+      - name: Integrated browser test
+        run: node test-v52-integration-browser.mjs "$RUNNER_TEMP/v52-stage3-generated.mjs" "$RUNNER_TEMP/v52-stage6/EG2701.json"
+      - name: Cleanup
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/v52-stage6" "$RUNNER_TEMP/v52-stage3-generated.mjs"
