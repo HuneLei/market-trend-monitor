@@ -1,0 +1,42 @@
+name: V5.2 ChatGPT restricted report bridge
+on:
+  push:
+    paths:
+      - v52-display-query.json
+      - .github/workflows/v52-chatgpt-bridge.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v52-chatgpt-report-bridge
+  cancel-in-progress: false
+jobs:
+  project:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Freeze original algorithms and workflows
+        run: git diff --exit-code 17eb62d42428da57e027d3464c31443f190282b5 HEAD -- analyze.mjs tq_collect.py contract_history.py price-action-v4.mjs 'price-action-v*.mjs' 'v51-*.mjs' v52-integrated.mjs v52-report.mjs 'equity*' .github/workflows/on-demand.yml .github/workflows/equity-on-demand.yml
+      - name: Existing algorithm safety regression
+        run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-cf-history-candidate.mjs && node test-v52-time-semantics-candidate.mjs && node test-v52-offline.mjs
+      - name: Routing and provenance negative tests
+        run: node test-v52-chatgpt-bridge.mjs
+      - name: Read and project only exact prior source report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node v52-chatgpt-run.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v52-restricted-display
+          path: v52-display-result/
+          retention-days: 14
+          if-no-files-found: error

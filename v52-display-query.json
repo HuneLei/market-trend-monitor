@@ -1,0 +1,15 @@
+{
+  "version": "V5.2-display-request-v1",
+  "mode": "V52",
+  "requestId": "sh2701-display-replay-20261214",
+  "sourceRunId": 49231824325,
+  "sourceAttempt": 1,
+  "sourceSha": "7b4a1da6283f53e0843141a4081c69ab9583ac62",
+  "artifactId": 16725496080,
+  "artifactDigest": "sha256:63a77a91d2b17f8106a8f2a97a473e68cd3029e9a2f84c642ad8c44e6dbfe266",
+  "symbol": "SH2701",
+  "periods": [
+    15,
+    60
+  ]
+}
