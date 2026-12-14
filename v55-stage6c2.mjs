@@ -417,9 +417,9 @@ function engineering(seed,d,shape=null){
   const noise=(rnd()-.5)*1.1;
   // Explicit price-only shape bank: broad historical high, retracement,
   // recovery, two shallow attempts, continuation. Knots fixed before run.
-  const t=i%96,knots=shape===null?null:SHAPES[shape];
+  const t=i%96,shapeKnots=shape===null?null:SHAPES[shape];
   let extra=0;
-  if(knots){let k=0;while(k+1<knots.length-1&&t>knots[k+1][0])k++;const [a,v]=knots[k],[b,w]=knots[k+1];extra=v+(w-v)*(t-a)/(b-a);}
+  if(shapeKnots){let k=0;while(k+1<shapeKnots.length-1&&t>shapeKnots[k+1][0])k++;const [a,v]=shapeKnots[k],[b,w]=shapeKnots[k+1];extra=v+(w-v)*(t-a)/(b-a);}
   const target=cents(100+d*(shape===null?wave+noise:9*Math.sin(i/230)+2*Math.sin(i/51)+extra+.16*noise)),open=prev;
   // OHLC is derived solely from minute prices. Wicks are bounded, deterministic.
   const hi=Math.max(open,target)+.03+.18*rnd(),lo=Math.min(open,target)-.03-.18*rnd();

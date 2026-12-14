@@ -1,4 +1,4 @@
-name: V5.5 stage 6C2 structured price geometry and blocker audit
+name: V5.5 stage 6C2 structured geometry corrected variable
 on:
   push:
     paths:
