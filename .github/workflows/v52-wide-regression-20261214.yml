@@ -1,0 +1,83 @@
+name: V5.2 stage 1 fresh 12-contract 40-period regression
+on:
+  push:
+    paths:
+      - .github/workflows/v52-wide-regression-20261214.yml
+permissions:
+  contents: read
+concurrency:
+  group: v52-wide-regression-20261214
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify every existing file frozen
+        run: git diff --exit-code 7b4a1da6283f53e0843141a4081c69ab9583ac62 HEAD -- . ':!v52-wide-regression-20261214.mjs' ':!test-v52-wide-regression-20261214.mjs' ':!.github/workflows/v52-wide-regression-20261214.yml'
+      - run: node --check v52-wide-regression-20261214.mjs && node test-v52-wide-regression-20261214.mjs
+      - run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python contract_history.py && python -m unittest -v test_v52_cf_session_diagnostic test_v52_cf_history_candidate
+  audit:
+    needs: self-test
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        symbol: [RU2705, SH2701, EG2701, AU2702, BR2702, M2705, NI2702, I2705, CF2705, SP2705, SA2705, Y2705]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: node v52-wide-regression-20261214.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v52-fresh-${{ matrix.symbol }}
+          path: v52-fresh-results/
+          retention-days: 14
+          if-no-files-found: warn
+  summarize:
+    needs: [self-test, audit]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: v52-fresh-*
+          path: v52-fresh-artifacts
+      - run: node v52-wide-regression-20261214.mjs --summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v52-fresh-summary
+          path: v52-fresh-summary/
+          retention-days: 14
