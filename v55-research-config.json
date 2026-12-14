@@ -1,0 +1,94 @@
+{
+  "version": "V5.5-research-prereg-v1",
+  "baseline": "df444e3558311471df9de89376827be95dbe2519",
+  "stage": 1,
+  "scope": {
+    "market": "DOMESTIC_FUTURES",
+    "basePeriod": 15,
+    "higherPeriod": 60,
+    "cohort": [
+      "RU2705",
+      "SH2701",
+      "EG2701",
+      "AU2702",
+      "BR2702",
+      "M2705",
+      "NI2702",
+      "SP2705",
+      "SA2705",
+      "Y2705"
+    ],
+    "held": [
+      "I2705",
+      "CF2705:60"
+    ],
+    "note": "Only fixed candidate research cohort, no new data acceptance; future expiry mapping must be preregistered and verified before use."
+  },
+  "baselineModels": [
+    "V48_STRUCTURE_BASE",
+    "V48_SCORE80_GATE"
+  ],
+  "entryP0": [
+    "H2_L2_CONFIRMED",
+    "BREAKOUT_RETEST_CONFIRMED",
+    "TREND_PULLBACK_CANDIDATE"
+  ],
+  "referenceEntry": "NEXT_OPEN",
+  "referenceExit": "FIXED_NET_2R",
+  "referenceMaxHoldBars": 16,
+  "costScenarios": [
+    "BASE_ASSUMPTION",
+    "STRESS_ASSUMPTION"
+  ],
+  "hardGates": {
+    "minimumScore": 80,
+    "minimumNetRoomR": 2,
+    "closedBarsOnly": true,
+    "minimumHistory": 400,
+    "missingCount": 0,
+    "minimumAggregationComparables": 10,
+    "maximumAggregationMismatch": 0,
+    "maximumAggregationIncomplete": 0,
+    "formalSignalsEnabled": false,
+    "realPlanEnabled": false,
+    "realChartEnabled": false,
+    "eligibleForPromotion": false
+  },
+  "historicalScreen": {
+    "minimumValidContracts": 8,
+    "minimumActiveContracts": 6,
+    "minimumClosedTrades": 100,
+    "minimumContractsWith5Trades": 6,
+    "minimumSectors": 3,
+    "minimumPositiveContractFraction": 0.6,
+    "minimumPositiveActiveFoldFraction": 0.6,
+    "minimumActiveFoldFraction": 0.5,
+    "minimumProfitFactor": 1.1,
+    "maximumAccountRealizedDrawdownPct": 0.1,
+    "maximumTradeConcentration": 0.35,
+    "maximumBudgetBreaches": 0,
+    "minimumExpectancyR": 0,
+    "leaveOneOutNetRStrictlyPositive": true,
+    "note": "Proposed conservative research screen, not statistical proof; V4.9 existing thresholds are not changed. New 10-contract eligible scope means coverage thresholds differ; no tuning after outcomes. Freeze final model grid before historical execution."
+  },
+  "temporal": {
+    "development": "pre-freeze only",
+    "validation": "chronological blocked folds, purge holding horizon plus warmup policy",
+    "freshHoldout": "strictly after final candidate/model/data freeze; dates and contract mapping preregistered before observation; no interim optimization",
+    "minimumFreshClosedTrades": 100,
+    "minimumFreshTradingDays": 60,
+    "requireBothCostScenarios": true,
+    "requirePositiveExpectancy": true,
+    "requirePairedBaselineComparison": true,
+    "note": "Both minimums, no promotion when sparse or unavailable. These are research screening floors, not sufficient evidence of a profitable strategy."
+  },
+  "flags": {
+    "formalSignalsEnabled": false,
+    "eligibleForPromotion": false,
+    "realChartEnabled": false,
+    "realPlanEnabled": false,
+    "publicHistoryExport": false,
+    "publicChartExport": false,
+    "marketRequestsStage1": 0
+  }
+}
