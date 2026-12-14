@@ -1,11 +1,11 @@
 {
-  "symbol": "RU2705",
+  "symbol": "SH2701",
   "periods": [
     15,
     60
   ],
-  "profile": "RESEARCH",
-  "backtest": true,
+  "profile": "QUICK",
+  "backtest": false,
   "crossCheck": true,
-  "requestId": "ru2705-15-60-backtest-20261213"
+  "requestId": "sh2701-15-60-20261214-0916"
 }
