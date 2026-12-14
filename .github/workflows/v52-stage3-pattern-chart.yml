@@ -1,0 +1,39 @@
+name: V5.2 stage 3 synthetic causal chart and pattern labels
+on:
+  push:
+    paths:
+      - .github/workflows/v52-stage3-pattern-chart.yml
+permissions:
+  contents: read
+concurrency:
+  group: v52-stage3-pattern-chart
+  cancel-in-progress: false
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Freeze all existing files
+        run: git diff --exit-code c4fbc4d7319c5326b624637ef55014d5cf1045ac HEAD -- . ':!V5.2-STAGE2-ACCEPTANCE.md' ':!V5.2-STAGE3-PATTERNS.md' ':!v52-stage3-generate.mjs' ':!v52-stage3-chart.mjs' ':!v52-stage3.html' ':!v52-stage3.css' ':!v52-stage3-ui.mjs' ':!test-v52-stage3-patterns.mjs' ':!test-v52-stage3-browser.mjs' ':!.github/workflows/v52-stage3-pattern-chart.yml'
+      - name: Existing offline regression
+        run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs && node test-v52-wide-regression-20261214.mjs && node test-v52-stage2-timing.mjs && node test-v52-time-semantics-candidate.mjs && node test-v52-stage2-buckets.mjs && node test-v52-offline.mjs && python contract_history.py
+      - name: Synthetic original-engine parity and causal viewport
+        run: node test-v52-stage3-patterns.mjs
+      - name: Generate private synthetic-only fixture
+        run: node v52-stage3-generate.mjs "$RUNNER_TEMP/v52-stage3-generated.mjs"
+      - name: Install pinned browser dependencies
+        run: npm install --no-save --no-package-lock playwright@1.51.1 && npx playwright install --with-deps chromium
+      - name: Browser new chart only (loopback)
+        run: node test-v52-stage3-browser.mjs "$RUNNER_TEMP/v52-stage3-generated.mjs"
+      - name: Clean synthetic fixture
+        if: always()
+        run: rm -f "$RUNNER_TEMP/v52-stage3-generated.mjs"
