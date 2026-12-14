@@ -1,0 +1,63 @@
+name: V5.2 stage 2 two-contract real bucket hypotheses
+on:
+  push:
+    paths:
+      - .github/workflows/v52-stage2-buckets.yml
+permissions:
+  contents: read
+concurrency:
+  group: v52-stage2-buckets
+  cancel-in-progress: false
+jobs:
+  self-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Freeze all existing files
+        run: git diff --exit-code 25df2e52e455cac1a2167125d678d80b7ad066e9 HEAD -- . ':!v52_stage2_bucket_capture.py' ':!v52-stage2-buckets.mjs' ':!test-v52-stage2-buckets.mjs' ':!V5.2-BUCKET-HYPOTHESES.md' ':!.github/workflows/v52-stage2-buckets.yml'
+      - run: node --check v52-stage2-buckets.mjs && node test-v52-stage2-buckets.mjs && node test-v52-time-semantics-candidate.mjs
+      - run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs && node test-v52-wide-regression-20261214.mjs && node test-v52-stage2-timing.mjs && node test-v52-offline.mjs
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: python -m py_compile v52_stage2_bucket_capture.py && python contract_history.py && python -m unittest -v test_v52_cf_session_diagnostic test_v52_cf_history_candidate
+      - name: Reference coverage boundary tests
+        run: python -c "from v52_stage2_bucket_capture import *; c={d:True for d in DAYS+PREV}; s={'day':[['09:00:00','10:15:00'],['10:30:00','11:30:00'],['13:30:00','15:00:00']],'night':[['21:00:00','26:30:00']]}; a=sessions_for('AU2702',s,c); assert sum((x['end']-x['start'])//60000 for x in a)==2775; assert len(a)==20; print('V52_BUCKET_REFERENCE_TESTS passed')"
+  audit:
+    needs: self-test
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        symbol: [SH2701, AU2702]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'tqsdk==3.10.6'
+      - run: node v52-stage2-buckets.mjs
+        env:
+          AUDIT_SYMBOL: ${{ matrix.symbol }}
+          TQ_USERNAME: ${{ secrets.TQ_USERNAME }}
+          TQ_PASSWORD: ${{ secrets.TQ_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v52-bucket-${{ matrix.symbol }}
+          path: v52-bucket-results/
+          retention-days: 14
+          if-no-files-found: warn
