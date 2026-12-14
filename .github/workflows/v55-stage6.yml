@@ -1,4 +1,4 @@
-name: V5.5 stage 6A unified synthetic research and historical evidence
+name: V5.5 stage 6A unified research opening-batch and causal checkpoint
 on:
   push:
     paths:
@@ -81,7 +81,14 @@ jobs:
           EOF
           node v55-stage6-history.mjs "$d"
       - name: V5.5 unified synthetic matrix and causal split
-        run: node test-v55-stage6.mjs
+        run: node test-v55-stage6.mjs "$RUNNER_TEMP/v55-stage6/synthetic-matrix.json"
+      - name: Upload synthetic aggregate only
+        uses: actions/upload-artifact@v4
+        with:
+          name: v55-stage6-synthetic-matrix
+          path: ${{ runner.temp }}/v55-stage6/synthetic-matrix.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Cleanup
         if: always()
         run: rm -rf "$RUNNER_TEMP/v55-stage1" "$RUNNER_TEMP/v55-stage6"

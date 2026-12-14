@@ -231,20 +231,26 @@ function signal(st,s,event,cfg,id,fold){
  if(!p.s){finalize(st,w,'BLOCKED');return;}
  st.watch.set(s,{...w,p});
 }
-function runFold(cfg,id,symbols,fold,until=fold.to,modified=null){
- const st=newState(),a=st.account;
+function runFold(cfg,id,symbols,fold,until=fold.to,modified=null,checkpoint=null){
+ const st=newState(),a=st.account;let captured=null;
  // Entry plans observed after close. Every symbol is marked at the same opening clock
  // before the entry pass; exits occur only after that pass. Fixed lexical priority.
  for(let i=fold.from;i<Math.min(until,fold.to);i++){
   const bs=Object.fromEntries(SYMBOLS.map(s=>[s,modified?.(s,i,TAPE[s].rows[i])??TAPE[s].rows[i]])),ts=bs.A.ts;
   const marks=k=>Object.fromEntries(SYMBOLS.map(s=>[s,bs[s][k]]));
   if(a.mark(ts-MS+1,marks('open')).status!=='MARKED')throw Error('OPEN_MARK_GATE');
-  // Activate all watch orders, before evaluating any intrabar exit.
+  // Reserve the entire opening batch before ANY bar-range information is used.
+  // Later simulated partial fills/cancellations cannot enlarge another symbol's reservation.
+  for(const s of symbols){
+   const w=st.watch.get(s);if(!w)continue;const b=bs[s];
+   if(b.startTs<w.p.availableTs)continue;
+   if(w.active===0){const r=a.reserve(w.p);if(r.status!=='RESERVED'){remove(st,s,'BLOCKED');continue;}w.reservedQty=r.qty;}
+   else if(!a.pending.has(s)){remove(st,s,'CANCELLED');continue;}
+  }
   for(const s of symbols){
    const w=st.watch.get(s);if(!w)continue;const {p}=w,b=bs[s],d=p.d,ad=d===1?b.low:b.high,fav=d===1?b.high:b.low,invalid=d===1?Math.max(p.stop,p.invalid):Math.min(p.stop,p.invalid);
    if(b.startTs<p.availableTs){if(d*(ad-invalid)<=0)remove(st,s,'CANCELLED');continue;}
-   if(w.active===0){const r=a.reserve(p);if(r.status!=='RESERVED'){remove(st,s,'BLOCKED');continue;}}
-   else if(!a.pending.has(s)){remove(st,s,'CANCELLED');continue;}
+   if(!a.pending.has(s)){remove(st,s,'CANCELLED');continue;}
    w.active++;
    if(d*(b.open-invalid)<=0||Math.abs(b.open-p.c)>p.scenario.entryGapTicks){remove(st,s,'CANCELLED');continue;}
    let raw=null,atOpen=false,touched=false;
@@ -258,6 +264,7 @@ function runFold(cfg,id,symbols,fold,until=fold.to,modified=null){
    if(!quoteIn(b,fill)){freezeUnknown(st,s,w);continue;}
    const r=a.fill(s,qty,raw);
    if(r.status!=='FILLED'){remove(st,s,'BLOCKED');continue;}
+   if(r.qty>w.reservedQty)throw Error('OPEN_BATCH_RESERVATION_EXCEEDED');
    if(r.cancelled>0)st.stats.partialEntry++;
    st.watch.delete(s);st.positions.set(s,{...w,entered:i,atOpen,pattern:new PatternMachine({tick:1}),life:new TrendLifecycle({tick:1})});
   }
@@ -307,13 +314,14 @@ function runFold(cfg,id,symbols,fold,until=fold.to,modified=null){
   const x=a.snapshot();
   if(Math.abs(x.cash-(INITIAL+x.gross-x.fees))>1e-7)throw Error('ACCOUNT_IDENTITY');
   for(const p of a.positions.values())if(p.d*(p.stop-p.initialStop)<0||p.left<=0||p.left>p.qty||p.denom<=0)throw Error('POSITION_INVARIANT');
+  if(i+1===checkpoint)captured=digest({stats:st.stats,regimes:st.regimes,outcomes:[...st.outcomes],account:a.snapshot(),positions:[...a.positions],pending:[...a.pending],watch:[...st.watch].map(([s,w])=>[s,w.event.id,w.active,w.reservedQty]),execution:[...st.positions].map(([s,w])=>[s,w.event.id,w.entered,w.atOpen,w.ambiguous,w.recover,w.stopRequest,w.exitRequest])});
  }
  // At a fold boundary no future quote is used to manufacture exits. Unknowns are censored,
  // never winners or zero-loss fills. A new independent account starts the next fold.
  const terminal=until>=fold.to;
  if(terminal){for(const w of [...st.watch.values(),...st.positions.values()])finalize(st,w,'UNRESOLVED');}
  st.stats.maxMarkedDD=a.snapshot().maxDD;
- return {stats:metrics(st.stats),outcomes:st.outcomes,regimes:st.regimes,terminal,identity:a.snapshot().cash===INITIAL+a.snapshot().gross-a.snapshot().fees};
+ return {stats:metrics(st.stats),outcomes:st.outcomes,regimes:st.regimes,terminal,captured,identity:a.snapshot().cash===INITIAL+a.snapshot().gross-a.snapshot().fees};
 }
 function merge(parts){
  const x=empty(),outcomes=new Map(),regimes={};
@@ -346,7 +354,7 @@ function causalAudit(){
  for(const b of base){counts[b.state]=(counts[b.state]??0)+1;const x=alignClosed(b,h,60*180000);if(x){if(x.ts>b.ts)throw Error('FUTURE_ALIGNMENT');aligned++;}for(const e of b.events){if(e.observedTs>b.ts||e.originIndex>e.observedIndex)throw Error('FUTURE_EVENT');checked++;}}
  return {baseBars:rows.length,higherBars:higher.length,baseSnapshots:base.length,higherSnapshots:h.length,prefixBase:bp.length,prefixHigher:hp.length,prefixEqual:digest(base.slice(0,bp.length))===digest(bp)&&digest(h.slice(0,hp.length))===digest(hp),aligned,eventsChecked:checked,states:counts,classificationOnly:true};
 }
-export function researchLab(){
+export function researchLab({includeMatrix=false}={}){
  if(!validTape())throw Error('TAPE_GATE');
  const grid=configs(),rows=[],reference={},baseline={};let combinations=0,independentRuns=0,pairChecks=0,closed=0,unresolved=0,conservation=0;
  for(const id of ids){
@@ -368,6 +376,12 @@ export function researchLab(){
  // Truncate at a fold boundary; mutate every later row. Result must be identical.
  const cfg=grid.find(x=>x.key===keyref(MODELS[0])),f=folds[0];
  const prefix=runFold(cfg,ids[0],SYMBOLS,f,f.to),suffix=runFold(cfg,ids[0],SYMBOLS,f,N,(s,i,b)=>i>=f.to?{...b,close:1}:b);
+ // Actually execute a modified suffix INSIDE the same fold and compare captured
+ // state before it. The first half of the run is not reclassified after later data.
+ const split=f.from+FOLD/2;let changed=0;
+ const full=runFold(cfg,ids[0],SYMBOLS,f,f.to,null,split);
+ const perturbed=runFold(cfg,ids[0],SYMBOLS,f,f.to,(s,i,b)=>{if(i<split)return b;changed++;return {...b,open:100,high:100,low:100,close:100,capacity:0,liquidity:'LOCKED',extension:0};},split);
+ const causalCheckpoint=!!full.captured&&full.captured===perturbed.captured&&changed===(f.to-split)*SYMBOLS.length;
  const causality=causalAudit();
- return {version:'V5.5-stage6-synthetic-candidate',variants:grid.length,combinations,independentRuns,pairChecks,conservation,opportunitiesPerPortfolio:96,folds:4,purgeBars:PURGE,tapeDigest:digest(TAPE),matrixDigest:digest(rows),prefixInvariant:digest([...prefix.outcomes])===digest([...suffix.outcomes])&&digest(prefix.stats)===digest(suffix.stats),causality,reference,baseline,diagnosticCounts:{closed,unresolved},noTrade:{closed:0,expectancyR:null,winRate:null,profitFactor:null},policy,...F,realHistoryStatus:'BLOCKED_LICENSE_AND_EXECUTION_EVIDENCE',freshHoldoutStatus:'INSUFFICIENT_NOT_STARTED',researchStatus:'NOT_VALIDATED'};
+ return {version:'V5.5-stage6-synthetic-candidate',variants:grid.length,combinations,independentRuns,pairChecks,conservation,opportunitiesPerPortfolio:96,folds:4,purgeBars:PURGE,tapeDigest:digest(TAPE),matrixDigest:digest(rows),prefixInvariant:digest([...prefix.outcomes])===digest([...suffix.outcomes])&&digest(prefix.stats)===digest(suffix.stats),causalCheckpoint,changedSuffixBars:changed,openingBatchReservation:true,causality,reference,baseline,diagnosticCounts:{closed,unresolved},noTrade:{closed:0,expectancyR:null,winRate:null,profitFactor:null},policy,...F,realHistoryStatus:'BLOCKED_LICENSE_AND_EXECUTION_EVIDENCE',freshHoldoutStatus:'INSUFFICIENT_NOT_STARTED',researchStatus:'NOT_VALIDATED',...(includeMatrix?{matrix:rows}:{})};
 }

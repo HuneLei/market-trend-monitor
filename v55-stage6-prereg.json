@@ -102,8 +102,9 @@
     "unifiedReference": "SAME_ENTRY_MODEL_NEXT_OPEN_STRUCTURE_REFERENCE_FIXED_2R",
     "simple": "NO_TRADE",
     "paired": "exact signal id / both closed, separately report candidate-only/reference-only/unresolved; no treating no-fill as zero return",
-    "allocation": "lexical symbol priority before intrabar exits; independent account per fold, separately portfolio and single contract; not aggregate portfolio return",
-    "multipleTesting": "no winner selection on synthetic; real preregister paired time-block bootstrap and familywise Holm correction before observing outcomes; not implemented for blocked real stage"
+    "allocation": "Reserve all opening-batch candidates in fixed lexical order before any intrabar fill/cancellation or exit; never expand reserved qty within batch; independent fold accounts.",
+    "multipleTesting": "no winner selection on synthetic; real preregister paired time-block bootstrap and familywise Holm correction before observing outcomes; not implemented for blocked real stage",
+    "syntheticResults": "Aggregate per variant, cost, group and independent synthetic contract/fold only; no raw prices, trades, user data or strategy ranking."
   },
   "thresholdsSource": "v55-research-config.json unchanged",
   "flags": {
