@@ -1,0 +1,118 @@
+{
+  "version": "V5.5-stage6-prereg-v1",
+  "baseline": "b4e1aba1941d964cf2009d69da1a15ef32c2ab28",
+  "cohort": [
+    "RU2705",
+    "SH2701",
+    "EG2701",
+    "AU2702",
+    "BR2702",
+    "M2705",
+    "NI2702",
+    "SP2705",
+    "SA2705",
+    "Y2705"
+  ],
+  "held": [
+    "I2705",
+    "CF2705:60"
+  ],
+  "periods": [
+    15,
+    60
+  ],
+  "history": {
+    "timeZone": "Asia/Shanghai",
+    "development": [
+      "2026-07-01",
+      "2026-09-30"
+    ],
+    "validationFolds": [
+      [
+        "2026-10-01",
+        "2026-10-31"
+      ],
+      [
+        "2026-11-01",
+        "2026-11-15"
+      ],
+      [
+        "2026-11-16",
+        "2026-11-30"
+      ],
+      [
+        "2026-12-01",
+        "2026-12-14"
+      ]
+    ],
+    "warmupClosedBarsEachPeriod": 400,
+    "purgeBaseBars": 20,
+    "contractMapping": "FIXED_EXACT_CONTRACT_ONLY_NO_BACK_ADJUST_OR_ROLL",
+    "missingOrUnlisted": "BLOCK_NO_SUBSTITUTION",
+    "priorExposure": "REUSED_HISTORICAL_NOT_FRESH",
+    "dataStatus": "BLOCKED_LICENSE_AND_EXECUTION_EVIDENCE"
+  },
+  "fresh": {
+    "start": "STRICTLY_AFTER_FINAL_VERIFIED_MODEL_DATA_AND_CONTRACT_MAP_FREEZE",
+    "calendarAndExpiryMapping": "NOT_YET_VERIFIED_OR_REGISTERED",
+    "minTradingDays": 60,
+    "minClosedTrades": 100,
+    "status": "NOT_STARTED_INSUFFICIENT",
+    "noTuning": true,
+    "noScheduledJob": true
+  },
+  "models": {
+    "entry": [
+      "H2_L2_CONFIRMED",
+      "BREAKOUT_RETEST_CONFIRMED",
+      "TREND_PULLBACK_CANDIDATE"
+    ],
+    "mechanism": [
+      "NEXT_OPEN",
+      "STOP",
+      "LIMIT"
+    ],
+    "stop": [
+      "STRUCTURE_REFERENCE",
+      "SIGNAL_BAR",
+      "ATR_2",
+      "STRUCTURE_ATR_1"
+    ],
+    "exit": [
+      "FIXED_2R",
+      "FIXED_3R",
+      "STRUCTURE_TARGET",
+      "SCALE_1_3",
+      "BREAK_EVEN",
+      "TRAILING_STRUCTURE",
+      "EXHAUSTION_EXIT"
+    ],
+    "variants": 252,
+    "cost": [
+      "BASE_ASSUMPTION",
+      "STRESS_ASSUMPTION"
+    ],
+    "parameterSource": "V5.5 stages 2-5 frozen; no parameter fitting"
+  },
+  "comparison": {
+    "legacy": [
+      "V48_STRUCTURE_BASE",
+      "V48_SCORE80_GATE"
+    ],
+    "unifiedReference": "SAME_ENTRY_MODEL_NEXT_OPEN_STRUCTURE_REFERENCE_FIXED_2R",
+    "simple": "NO_TRADE",
+    "paired": "exact signal id / both closed, separately report candidate-only/reference-only/unresolved; no treating no-fill as zero return",
+    "allocation": "lexical symbol priority before intrabar exits; independent account per fold, separately portfolio and single contract; not aggregate portfolio return",
+    "multipleTesting": "no winner selection on synthetic; real preregister paired time-block bootstrap and familywise Holm correction before observing outcomes; not implemented for blocked real stage"
+  },
+  "thresholdsSource": "v55-research-config.json unchanged",
+  "flags": {
+    "realHistoryEnabled": false,
+    "formalSignalsEnabled": false,
+    "realPlanEnabled": false,
+    "realChartEnabled": false,
+    "eligibleForPromotion": false,
+    "publicHistoryExport": false,
+    "marketRequests": 0
+  }
+}
