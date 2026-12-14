@@ -73,7 +73,7 @@ class Account{
    // Explicit synthetic day boundary; prior marked equity anchors overnight loss, no real settlement.
    this.dayStart=this.snapshot().equity;this.dayLoss=0;this.streak=0;this.dayHalt=false;this.currentDay=day(ts);
    // Pending entry reservations expire, positions and unresolved exits survive.
-   this.pending.clear();
+   for(const symbol of this.pending.keys())if(!this.unknown.has(symbol))this.pending.delete(symbol);
   }
   this.ts=ts;this.marks={A:marks.A,B:marks.B,C:marks.C};this.fresh=true;this.refresh();return {status:'MARKED'};
  }
@@ -96,7 +96,7 @@ class Account{
   const c=this.capacity(p);if(c.status!=='CAPACITY')return c;
   this.pending.set(p.symbol,{...p,qty:c.qty,reservedTs:this.ts});return {status:'RESERVED',qty:c.qty,...F};
  }
- cancel(symbol){if(!this.pending.has(symbol))return blocked('NO_RESERVATION');this.pending.delete(symbol);return {status:'CANCELLED'};}
+ cancel(symbol){if(this.unknown.has(symbol))return blocked('UNRESOLVED_EXECUTION');if(!this.pending.has(symbol))return blocked('NO_RESERVATION');this.pending.delete(symbol);return {status:'CANCELLED'};}
  fill(symbol,qty,raw,available=true){
   const p=this.pending.get(symbol);if(!p)return blocked('NO_RESERVATION');
   if(!available){this.unknown.add(symbol);return {status:'UNRESOLVED',reason:'ENTRY_LIQUIDITY_UNKNOWN',...F};}
@@ -155,7 +155,7 @@ function audit(){
  const start=()=>{const a=new Account();mark(a,T,{A:p.c,B:q.c,C:other.c});return a;};
  const enter=(a,p,n=1)=>{const r=a.reserve(p);expect(r.status==='RESERVED','AUDIT_RESERVE');return a.fill(p.symbol,Math.min(n,r.qty),p.c);};
  test('missingSpecAndRealScope',()=>!setup(MODELS[0],1,ids[0],'EG2701').s&&!setup('I2705',1,ids[0],'A').s&&!setup('CF2705',1,ids[0],'A').s&&!specOK({...p.s,fee:{OPEN:p.s.fee.OPEN,CLOSE_PRIOR:p.s.fee.CLOSE_PRIOR}})&&!specOK({...p.s,multiplier:0})&&!specOK({...p.s,marginRate:NaN})&&!specOK({...p.s,group:'UNKNOWN'}));
- test('feeSchedules',()=>fee(p.s,'OPEN',100,1)===150&&fee(p.s,'OPEN',100,2)===220&&fee(p.s,'CLOSE_TODAY',100,1)===350&&fee(p.s,'CLOSE_PRIOR',100,1)===150&&fee(q.s,'CLOSE_TODAY',100,2)===1200);
+ test('feeSchedules',()=>fee(p.s,'OPEN',100,1)===150&&fee(p.s,'OPEN',100,2)===220&&fee(p.s,'CLOSE_TODAY',100,1)===350&&fee(p.s,'CLOSE_PRIOR',100,1)===150&&fee(q.s,'CLOSE_TODAY',100,2)===400&&fee(q.s,'CLOSE_TODAY',200,4)===480);
  test('feePerExecutionMinimum',()=>fee(p.s,'CLOSE_TODAY',100,1)*2>fee(p.s,'CLOSE_TODAY',100,2));
  test('integerAndDuplicate',()=>{const a=start(),r=a.reserve(p);return a.fill('A',1.5,p.c).reason==='FILL_GATE'&&a.fill('A',r.qty+1,p.c).reason==='FILL_GATE'&&a.reserve(p).reason==='DUPLICATE_EXPOSURE'&&a.snapshot().pending===1;});
  test('cancelRelease',()=>{const a=start();a.reserve(p);return a.cancel('A').status==='CANCELLED'&&a.snapshot().used===0&&a.snapshot().risk===0;});
@@ -167,6 +167,8 @@ function audit(){
  test('priorTradingDayFees',()=>{const a=start();const f=enter(a,p);const z=a.positions.get('A');mark(a,T+DAY,{A:z.entry});const x=a.close('A',1,z.entry+p.scenario.slipTicks);return f.status==='FILLED'&&x.kind==='CLOSE_PRIOR'&&x.fee===150&&x.initialR===f.initialR&&a.snapshot().fees===f.openingFee+150;});
  test('unknownExitKeepsMarginAndRisk',()=>{const a=start(),f=enter(a,p,2),before=a.snapshot(),x=a.close('A',1,p.c,false),mid=a.snapshot();return f.status==='FILLED'&&x.status==='UNRESOLVED'&&mid.used===before.used&&mid.risk===before.risk&&a.reserve(other).reason==='UNRESOLVED_EXECUTION';});
  test('unknownEntryKeepsReservation',()=>{const a=start(),r=a.reserve(p),before=a.snapshot(),x=a.fill('A',1,p.c,false),after=a.snapshot();return r.status==='RESERVED'&&x.status==='UNRESOLVED'&&after.used===before.used&&after.risk===before.risk&&a.reserve(other).reason==='UNRESOLVED_EXECUTION';});
+ test('unknownAcrossDay',()=>{const a=start();a.reserve(p);a.fill('A',1,p.c,false);const before=a.snapshot();mark(a,T+DAY);const after=a.snapshot();return after.pending===1&&after.used===before.used&&after.risk===before.risk&&after.unknown===1&&a.reserve(other).reason==='UNRESOLVED_EXECUTION';});
+ test('unknownCannotCancel',()=>{const a=start();a.reserve(p);a.fill('A',1,p.c,false);const before=JSON.stringify(a.snapshot());return a.cancel('A').reason==='UNRESOLVED_EXECUTION'&&JSON.stringify(a.snapshot())===before;});
  test('lockedRecoveryGapAndFixedR',()=>{const a=start(),f=enter(a,p,2);a.close('A',1,p.c,false);mark(a,T+MS,{A:10});const before=a.snapshot();const partial=a.close('A',1,10);const x=a.close('A',2,10),end=a.snapshot();return partial.reason==='RECOVERY_FULL_REMAINDER_ONLY'&&before.risk>p.risk*2&&x.status==='CLOSED'&&x.netR< -1&&x.initialR===f.initialR&&end.used===0&&end.dayHalt;});
  test('gapLossNotClipped',()=>{const a=start(),f=enter(a,p,2),z=a.positions.get('A');const x=a.close('A',2,10);return x.netR< -1&&x.initialR===f.initialR&&a.closed[0].net< -p.risk*2&&a.snapshot().dayHalt;});
  test('markToMarketAndDrawdownLatch',()=>{const a=start();enter(a,p,8);enter(a,other,8);mark(a,T+MS,{A:1,C:1});const x=a.snapshot();mark(a,T+2*MS,{A:p.c,C:other.c});const y=a.snapshot();return x.unreal<0&&x.equity<x.cash&&x.maxDD>=.10&&x.ddHalt&&y.ddHalt&&a.reserve(q).reason==='DRAWDOWN_HALT';});

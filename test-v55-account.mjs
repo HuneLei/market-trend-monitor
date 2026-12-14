@@ -4,7 +4,7 @@ const r=accountLab();
 assert.equal(r.matrix.length,36);
 assert.equal(r.checks,252);
 assert.ok(r.matrix.every(x=>x.plannedCap>=1&&x.checks===7));
-assert.equal(Object.keys(r.audit).length,21);
+assert.equal(Object.keys(r.audit).length,23);
 assert.ok(Object.values(r.audit).every(Boolean));
 assert.ok(Math.abs(r.correlation.positive-1)<1e-9);
 assert.ok(Math.abs(r.correlation.negative+1)<1e-9);
