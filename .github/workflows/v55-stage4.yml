@@ -1,4 +1,4 @@
-name: V5.5 stage 4 synthetic exits and accounting
+name: V5.5 stage 4 synthetic exits and accounting corrected fixture
 on:
   push:
     paths:

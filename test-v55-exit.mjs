@@ -24,6 +24,7 @@ for(const m of models)for(const d of [1,-1])for(const s of scenarios)for(const s
   const base=runStopCase(m,d,s,stop,mode,'sameStop');assert.equal(base.netR,loss.netR);assert.equal(base.initialRiskPerLot,loss.initialRiskPerLot);checks++;
   const partial=fn('partialEntry');check(partial,'CLOSED','TARGET',tag);assert.equal(partial.entryQuantity,1);assert.ok(partial.plannedQuantity>=1);
   const timeout=fn('time');check(timeout,'CLOSED','TIME_EXIT',tag);assert.equal(timeout.held,16);
+  const outside=fn('timeOutside');check(outside,'INDETERMINATE','EXIT_OUTSIDE_BAR',tag);assert.equal(outside.held,16);assert.ok(outside.remainingQuantity>0);
  }
  if(exit==='SCALE_1_3'){
   const partial=fn('partialTarget',{prefix:3});check(partial,'OPEN_UNRESOLVED','PREFIX_END',tag);assert.equal(partial.closedQuantity,1);assert.ok(partial.remainingQuantity>0);

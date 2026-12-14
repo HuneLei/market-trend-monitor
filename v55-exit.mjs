@@ -144,7 +144,7 @@ function fixtures(o,name){
  const target=exitModel==='FIXED_3R'||exitModel==='SCALE_1_3'?t3:exitModel==='STRUCTURE_TARGET'?ob:t2;
  const flat=[cv,cv,cv,cv],entry=[op,Math.max(cv,e),Math.min(op,cv),cv],low=Math.min(sv,iv)-sl-2;
  const stop=[cv,Math.max(cv,e),low,cv],take=[e,target+1,e,e],gap=sv-30,recover=[gap,gap+1,gap-sl-1,gap];
- const calm=[e,e+sl+1,Math.max(sv+1,e-sl-1),e],be=e+fee+sl,advance=e+one+fee+sl;
+ const calm=[e,e+sl+1,Math.max(sv+1,e-sl-1),e],timeCalm=[e+sl,e+sl+1,Math.max(sv+1,e-1),e+sl],be=e+fee+sl,advance=e+one+fee+sl;
  const beSignal=[e,advance,e,advance],delay=[advance,advance,be-1,advance],beHit=[advance,advance,be-sl-1,advance];
  const pivotBars=[[e+2,e+4,e+1,e+3],[e+3,e+4,e+2,e+3],[e+3,e+4,e,e+2],[e+2,e+4,e+1,e+3],[e+3,advance,e+2,advance]];
  const trailDelay=[advance,advance,e-1,advance],trailHit=[advance,advance,Math.min(sv,e-1-sl-1),advance];
@@ -164,7 +164,8 @@ function fixtures(o,name){
   trail:[A(flat),A(entry),...pivotBars.map(a=>A(a)),A(trailDelay),A(trailHit)],
   exhaust:[A(flat),A(entry),A(ext,{extension:3}),A(fade),A(exDelay),A(exOpen)],
   widen:[A(flat),A(entry),A(calm),A(stop)],
-  time:[A(flat),A(entry),...Array.from({length:15},()=>A(calm))],
+  time:[A(flat),A(entry),...Array.from({length:15},()=>A(timeCalm))],
+  timeOutside:[A(flat),A(entry),...Array.from({length:14},()=>A(timeCalm)),A([e+sl,e+sl,e+sl,e+sl])],
   pending:[A(flat)]
  };
  if(!Object.hasOwn(cases,name))return null;
