@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {adapterLab,realPreflight} from './v55-stage6b-adapter.mjs';
+import {statisticsLab} from './v55-stage6b-stats.mjs';
+const a=adapterLab(),s=statisticsLab();
+assert.equal(a.negativeCount,30);assert.equal(a.positive.days,125);assert.equal(a.positive.minutes,29880);
+assert.equal(a.positive.summary[15].bars,1992);assert.equal(a.positive.summary[60].bars,498);
+assert.ok(a.causal.higherWarmupAligned>0);assert.equal(a.causal.prefixEqual,true);
+assert.equal(Object.keys(s.checks).length,22);assert.ok(Object.values(s.checks).every(Boolean));
+for(const v of [a,s,realPreflight(null),realPreflight({accountTier:'PRO',authorization:true,realHistoryEnabled:true})])for(const k of ['realHistoryEnabled','formalSignalsEnabled','eligibleForPromotion','realChartEnabled'])assert.equal(v[k],false);
+console.log('V55_STAGE6B_BEGIN');console.log(JSON.stringify({adapter:a,statistics:s,realHistoryStatus:'BLOCKED_LICENSE_ACCOUNT_CONTRACT_CALENDAR_AND_EXECUTOR',freshHoldoutStatus:'NOT_STARTED',marketRequests:0}));console.log('V55_STAGE6B_END');
