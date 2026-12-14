@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {accountLab} from './v55-account.mjs';
+const r=accountLab();
+assert.equal(r.matrix.length,36);
+assert.equal(r.checks,252);
+assert.ok(r.matrix.every(x=>x.plannedCap>=1&&x.checks===7));
+assert.equal(Object.keys(r.audit).length,21);
+assert.ok(Object.values(r.audit).every(Boolean));
+assert.ok(Math.abs(r.correlation.positive-1)<1e-9);
+assert.ok(Math.abs(r.correlation.negative+1)<1e-9);
+assert.ok(r.correlation.undefinedConstant&&!r.correlation.creditApplied);
+assert.equal(r.prior.length,4);
+for(const x of r.prior)for(const k of ['partialUnresolved','denominatorStable','feesReconciled'])assert.equal(x[k],true);
+assert.equal(r.marketRequests,0);for(const k of ['realPlanEnabled','formalSignalsEnabled','realChartEnabled','eligibleForPromotion','actualExecutionVerified'])assert.equal(r[k],false);
+console.log('V55_STAGE5_BEGIN');console.log(JSON.stringify({version:r.version,combinations:r.matrix.length,matrixChecks:r.checks,partialEntryCases:r.matrix.filter(x=>x.partial).length,audit:r.audit,correlation:r.correlation,prior:r.prior,syntheticOnly:true,marketRequests:0,realPlanEnabled:false,formalSignalsEnabled:false,realChartEnabled:false,eligibleForPromotion:false,actualExecutionVerified:false}));console.log('V55_STAGE5_END');
