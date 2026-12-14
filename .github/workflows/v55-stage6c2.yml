@@ -1,4 +1,4 @@
-name: V5.5 stage 6C2 obstacle provenance and closed synthetic baseline
+name: V5.5 stage 6C2 structured price geometry and blocker audit
 on:
   push:
     paths:

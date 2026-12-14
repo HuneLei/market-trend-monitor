@@ -403,13 +403,24 @@ return runNaturalTape;
 // New deterministic engineering price bank. Seeded broad cycles, trend drift,
 // local alternating impulses and wicks. Every predeclared path runs in both
 // directions; no selection based on trades or returns.
-function engineering(seed,d){
+const SHAPES=[
+ [[0,0],[12,3],[22,6],[30,2.2],[43,3.1],[55,4.1],[61,3.8],[64,4.0],[67,3.65],[70,4.25],[80,5.1],[95,0]],
+ [[0,0],[10,4],[20,7],[32,2.4],[44,3],[57,4.1],[63,3.9],[66,4.2],[68,3.8],[71,4.3],[84,6],[95,0]],
+ [[0,0],[16,3],[24,7],[34,2],[48,3.5],[56,4.5],[63,4.1],[65,4.3],[69,3.9],[72,4.6],[86,6.4],[95,0]]
+];
+function engineering(seed,d,shape=null){
  const days=calendar(180),slots=days.flatMap(q=>q.sessions.flatMap(([a,b])=>Array.from({length:(b-a)/MIN},(_,i)=>({startTs:a+i*MIN,endTs:a+(i+1)*MIN,day:q.day}))));
  let state=seed>>>0,close=100,prev=100;const rnd=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;},cents=x=>Math.round(x*100)/100,minutes=[];
  const len=slots.length/15;
  for(let i=0;i<len;i++){
   const wave=9*Math.sin(i/170)+2.5*Math.sin(i/27)+.9*Math.sin(i/5.3);
-  const noise=(rnd()-.5)*1.1,target=cents(100+d*(wave+noise)),open=prev;
+  const noise=(rnd()-.5)*1.1;
+  // Explicit price-only shape bank: broad historical high, retracement,
+  // recovery, two shallow attempts, continuation. Knots fixed before run.
+  const t=i%96,knots=shape===null?null:SHAPES[shape];
+  let extra=0;
+  if(knots){let k=0;while(k+1<knots.length-1&&t>knots[k+1][0])k++;const [a,v]=knots[k],[b,w]=knots[k+1];extra=v+(w-v)*(t-a)/(b-a);}
+  const target=cents(100+d*(shape===null?wave+noise:9*Math.sin(i/230)+2*Math.sin(i/51)+extra+.16*noise)),open=prev;
   // OHLC is derived solely from minute prices. Wicks are bounded, deterministic.
   const hi=Math.max(open,target)+.03+.18*rnd(),lo=Math.min(open,target)-.03-.18*rnd();
   const knots=[open,lo,hi,target];
@@ -443,7 +454,7 @@ function select(frames,mode){
 }
 export function structureLab(...args){
  if(args.length)throw Error('EXTERNAL_INPUT_FORBIDDEN');
- const bank=[['ORIGINAL_6B',FIXTURE],...PROFILES.flatMap((p,i)=>[1,-1].map(d=>['PROFILE_'+i+':'+d,alternate(p,d)])),...[55,1055,2055,3055].flatMap(seed=>[1,-1].map(d=>['ENGINEERING_'+seed+':'+d,engineering(seed,d)]))];
+ const bank=[['ORIGINAL_6B',FIXTURE],...PROFILES.flatMap((p,i)=>[1,-1].map(d=>['PROFILE_'+i+':'+d,alternate(p,d)])),...[55,1055,2055,3055].flatMap(seed=>[1,-1].map(d=>['ENGINEERING_'+seed+':'+d,engineering(seed,d)])),...SHAPES.flatMap((_,i)=>[1,-1].map(d=>['ENGINEERING_SHAPE_'+i+':'+d,engineering(6055+i,d,i)]))];
  const auditRows=[],summary=[],counts={};let legacy=0,ownOnly=0,changed=0,originalEligible=0,candidateEligible=0,filled=0,closed=0,checks=0;
  for(const [name,x] of bank){
   const v=validate(x);if(v.status!=='SYNTHETIC_SCHEMA_ACCEPTED')throw Error(name+':'+v.reason);
@@ -458,7 +469,8 @@ export function structureLab(...args){
    if(f.obstacle===null)counts.UNKNOWN=(counts.UNKNOWN??0)+1;
    auditRows.push({fixture:name,index:f.index,models:f.models,sources:f.sources,ownOnly:f.ownOnly,changed:f.obstacle!==f.alternative.obstacle,originalScore:f.score,candidateScore:f.alternative.score,originalRoomR:f.roomR,candidateRoomR:f.alternativeRoomR,originalGates:f.gates,candidateGates:f.alternative.gates,originalRisk:f.risk,candidateRisk:f.alternative.risk});
   }
-  const entry={name,candidates:candidates.length,originalEligible:candidates.filter(r=>r.eligible).length,candidateEligible:candidates.filter(r=>r.alternative.eligible).length,ownOnly:candidates.filter(r=>r.ownOnly).length,changed:candidates.filter(r=>r.obstacle!==r.alternative.obstacle).length,executions:{}};
+  const blockerSummary=mode=>{const counts={},first={};let roomPass=0,scorePass=0,roomKnown=0;for(const f of candidates){const q=mode==='ORIGINAL'?f:f.alternative,r=mode==='ORIGINAL'?f.roomR:f.alternativeRoomR;if(Number.isFinite(r)){roomKnown++;if(r>=2)roomPass++;}if(q.score>=80)scorePass++;for(const g of q.gates)counts[g]=(counts[g]??0)+1;const k=q.gates[0]??(q.risk.every(v=>v==='PLANNED')?'PASS':'RISK');first[k]=(first[k]??0)+1;}return {counts,first,roomPass,roomKnown,scorePass};};
+  const entry={name,blockers:{original:blockerSummary('ORIGINAL'),candidate:blockerSummary('CANDIDATE')},candidates:candidates.length,originalEligible:candidates.filter(r=>r.eligible).length,candidateEligible:candidates.filter(r=>r.alternative.eligible).length,ownOnly:candidates.filter(r=>r.ownOnly).length,changed:candidates.filter(r=>r.obstacle!==r.alternative.obstacle).length,executions:{}};
   originalEligible+=entry.originalEligible;candidateEligible+=entry.candidateEligible;
   for(const mode of ['ORIGINAL','CANDIDATE']){
    const result=runNaturalTape(x,select(full.out,mode),select(future.out,mode),altered.periods[15],cut);
