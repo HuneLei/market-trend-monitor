@@ -1,0 +1,64 @@
+name: V5.2 time semantics candidate offline regression
+on:
+  push:
+    paths:
+      - .github/workflows/v52-time-candidate-offline.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v52-time-candidate-offline
+  cancel-in-progress: false
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify every existing file frozen
+        run: git diff --exit-code d8d314a98a188d3a9dd3f03c4ba0eb540b7e476c HEAD -- . ':!v52-time-semantics-candidate.mjs' ':!test-v52-time-semantics-candidate.mjs' ':!v52-time-candidate-replay.mjs' ':!V5.2-TIME-CANDIDATE.md' ':!.github/workflows/v52-time-candidate-offline.yml'
+      - name: Candidate tests
+        run: node --check v52-time-semantics-candidate.mjs && node test-v52-time-semantics-candidate.mjs
+      - name: All existing offline regression
+        run: node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-data-diagnostic.mjs && node test-v52-cf-history-candidate.mjs && node test-v52-wide-regression-20261214.mjs && node test-v52-stage2-timing.mjs && node test-v52-offline.mjs && python contract_history.py
+      - name: Python frozen candidate tests
+        run: |
+          python -m pip install 'tqsdk==3.10.6'
+          python -m unittest -v test_v52_cf_session_diagnostic test_v52_cf_history_candidate
+      - name: Download only pinned existing sanitized reports and verify archive hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/v52-time-candidate-replay"
+          mkdir -p "$dir"
+          while read -r id name digest; do
+            curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$dir/$name.zip"
+            printf '%s  %s\n' "$digest" "$dir/$name.zip" | sha256sum --check
+            python - "$dir" "$name" <<'PY'
+          import pathlib,sys,zipfile
+          d=pathlib.Path(sys.argv[1]); name=sys.argv[2]
+          with zipfile.ZipFile(d/(name+'.zip')) as z:
+              assert z.namelist()==[name+'.json']
+              assert z.getinfo(name+'.json').file_size<100000
+              (d/(name+'.json')).write_bytes(z.read(name+'.json'))
+          PY
+          done <<'EOF'
+          16728281796 SH2701 c8aa46d21b6088dc5368d3c26c8612ad855a1626590ecde7ed2a8bf4b4039261
+          16727998161 I2705 e68e90a9497dc7672b0d650cc2e62f6fe7a351f95718abb6c15a1751b7f09725
+          16729240292 AU2702 3bbd49e933628950d47831f86bc99880d8f70347c0c81f2dd4559220781799ea
+          EOF
+      - name: Replay existing reports only
+        run: node v52-time-candidate-replay.mjs "$RUNNER_TEMP/v52-time-candidate-replay"
+      - name: Remove temporary report archives
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/v52-time-candidate-replay"
