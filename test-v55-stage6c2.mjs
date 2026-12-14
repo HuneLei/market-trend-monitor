@@ -1,0 +1,4 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as m from './v55-stage6c2.mjs';
+assert.deepEqual(Object.keys(m).sort(),['realPreflight','structureLab']);assert.throws(()=>m.structureLab({score:100,eligible:true}),/EXTERNAL_INPUT_FORBIDDEN/);const r=m.structureLab();assert.equal(r.legacy,97);assert.equal(r.fixtures,17);assert.equal(r.candidates.length,97);assert.equal(r.realHistoryEnabled,false);assert.ok(r.externalRejected);assert.ok(r.closed<=r.filled);assert.ok(r.summary.every(x=>Object.values(x.executions).every(y=>y.results.every(z=>z.causalCheckpoint&&z.accountReconciled))));const {candidates,...summary}=r;if(process.argv[2])fs.writeFileSync(process.argv[2],JSON.stringify(r,null,2),{flag:'wx',mode:0o600});console.log('V55_STAGE6C2_BEGIN');console.log(JSON.stringify(summary));console.log('V55_STAGE6C2_END');
