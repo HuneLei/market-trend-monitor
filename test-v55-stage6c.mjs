@@ -1,0 +1,3 @@
+import assert from 'node:assert/strict';
+import {naturalLab,realPreflight} from './v55-stage6c.mjs';
+const r=naturalLab();assert.equal(r.fixtureCount,9);assert.equal(r.fixtures[0].audit.candidates,65);assert.equal(r.fixtures[0].audit.eligible,0);assert.ok(r.fixtures.every(x=>x.prefixEqual&&x.execution.results.every(y=>y.causalCheckpoint&&y.accountReconciled)));assert.ok(r.closed<=r.filled&&r.filled<=r.executed);assert.equal(realPreflight({realHistoryEnabled:true,authorization:true}).status,'BLOCKED');assert.equal(r.realHistoryEnabled,false);console.log('V55_STAGE6C_BEGIN');console.log(JSON.stringify(r));console.log('V55_STAGE6C_END');
