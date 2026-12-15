@@ -1,4 +1,4 @@
-name: V5.5 stage 6C4 structured price reachability and natural ledger
+name: V5.5 stage 6C4 strict pivot geometry control and natural ledger
 on:
   push:
     paths:

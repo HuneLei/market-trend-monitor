@@ -307,7 +307,7 @@ const dig=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const MODE='NEXT_OPEN',STOP='STRUCTURE_REFERENCE',EXIT='FIXED_2R';
 function tapeRows(rows){return rows.map(b=>({...b,open:tick(b.open),high:tick(b.high),low:tick(b.low),close:tick(b.close)}));}
 function run(rows,frames,id,checkpoint){
- const a=new Account(),ev=new Map(frames.map(e=>[e.index,e]));let watch=null,held=null,unknown=false,executed=0,filled=0,closed=0,captured=null,net=0,checks=0,blockedReasons={},filtered=0,ledgerChecks=0;const ledger=[],attempts=[];
+ const a=new Account(),ev=new Map(frames.map(e=>[e.index,e]));let watch=null,held=null,unknown=false,executed=0,filled=0,closed=0,captured=null,net=0,checks=0,blockedReasons={},filtered=0,ledgerChecks=0;const ledger=[],attempts=[];let pairedCheckpoint=null;
  const add=k=>blockedReasons[k]=(blockedReasons[k]??0)+1;
  const marks=v=>({A:v,B:v,C:v});
  for(let i=0;i<rows.length;i++){
@@ -360,9 +360,9 @@ function run(rows,frames,id,checkpoint){
   const x=a.snapshot();if(Math.abs(x.cash-(INITIAL+x.gross-x.fees))>1e-7||x.used<0||x.risk<0)throw Error('ACCOUNT_IDENTITY');
   for(const p of a.positions.values())if(p.d*(p.stop-p.initialStop)<0||p.denom<=0||p.left>p.qty)throw Error('POSITION_GATE');
   checks++;
-  if(i+1===checkpoint)captured=dig({watch,held,unknown,executed,filled,closed,net,blockedReasons,filtered,account:x,positions:[...a.positions],pending:[...a.pending],ledger,attempts});
+  if(i===2013||i+1===checkpoint){const checkpointDigest=dig({watch,held,unknown,executed,filled,closed,net,blockedReasons,filtered,account:x,positions:[...a.positions],pending:[...a.pending],ledger,attempts});if(i===2013)pairedCheckpoint=checkpointDigest;if(i+1===checkpoint)captured=checkpointDigest;}
  }
- return {executed,filled,closed,ledgerChecks,ledger,attempts,unresolved:+(unknown||!!held||!!watch),blockedReasons,filtered,checks,captured,accountReconciled:true};
+ return {executed,filled,closed,ledgerChecks,ledger,attempts,pairedCheckpoint,unresolved:+(unknown||!!held||!!watch),blockedReasons,filtered,checks,captured,accountReconciled:true};
 }
 // Research input is generated in the companion module and restricted to the fixed
 // artificial contract, source, price domain and year. No real or external files.
@@ -373,7 +373,7 @@ function runNaturalTape(x,frames,perturbed,changed,cut){
  const rows=tapeRows(x.periods[15]),suffix=tapeRows(changed);
  clockDays=new Map(rows.flatMap(b=>[[b.startTs+1,Date.parse(b.day+'T00:00:00Z')/DAY],[b.ts,Date.parse(b.day+'T00:00:00Z')/DAY]]));
  const results=SCENARIOS.map(s=>{const a=run(rows,frames,s.id,cut),b=run(suffix,perturbed,s.id,cut);
-  if(!a.captured||a.captured!==b.captured)throw Error('EXECUTION_PREFIX_GATE');
+  if(!a.captured||a.captured!==b.captured||!a.pairedCheckpoint||a.pairedCheckpoint!==b.pairedCheckpoint)throw Error('EXECUTION_PREFIX_GATE');
   return {cost:s.id,...a,causalCheckpoint:true};
  });
  return {executed:results.reduce((n,r)=>n+r.executed,0),filled:results.reduce((n,r)=>n+r.filled,0),closed:results.reduce((n,r)=>n+r.closed,0),results,scope:'SINGLE_SYNTHETIC_CONTRACT_NEXT_OPEN_STRUCTURE_FIXED_2R'};
@@ -427,7 +427,7 @@ function interpolate(nodes,i){
  let k=0;while(k+1<nodes.length-1&&i>nodes[k+1][0])k++;
  const [a,v]=nodes[k],[b,w]=nodes[k+1];return v+(w-v)*(i-a)/(b-a);
 }
-function engineeredPath(profile,d){
+function engineeredPath(profile,d,asymmetric=false){
  const days=calendar(180),slots=days.flatMap(q=>q.sessions.flatMap(([a,b])=>Array.from({length:(b-a)/MIN},(_,i)=>({startTs:a+i*MIN,endTs:a+(i+1)*MIN,day:q.day}))));
  const cents=v=>Math.round(v*100)/100,mirror=v=>100+d*(v-100),minutes=[],nodes=[...profile.common,...profile.tail];
  let close=100;
@@ -435,6 +435,9 @@ function engineeredPath(profile,d){
   const base=i<1900?100+.025*i+.42*Math.sin(i*Math.PI/16)+.08*Math.sin(i*Math.PI/4):i<=2040?interpolate(nodes,i):nodes.at(-1)[1]+.016*(i-2040)+.35*Math.sin((i-2040)*Math.PI/16);
   const target=cents(mirror(base)),open=close;
   let wick=i<1900?.13:i<1990?.24:i<2000?.14:.08;
+  // Deliberate second-round geometry control: avoid identical adjacent OHLC extremes
+  // created by shared close/open and identical wick length. No signal rules change.
+  if(asymmetric&&i<2010)wick+=.01*(i%5);
   let favorable=wick,adverse=wick;
   // The targeted closing bar has its favorable extreme at its close. These
   // are predetermined price geometry choices, not predeclared algorithm results.
@@ -458,6 +461,19 @@ function engineeredPath(profile,d){
  const last=minutes.at(-1).ts;
  return {...FIXTURE,calendar:days,minutes,periods,asOf:last+90000,spec:{...FIXTURE.spec,validFrom:minutes[0].startTs,validUntil:last+DAY},mapping:{...FIXTURE.mapping,listedFrom:minutes[0].startTs,lastTradeEnd:last+DAY}};
 }
+// Count strict pivots on precisely the prior 100-bar slice used by analyze.
+// Adjacent ties and plateau local extrema are diagnostic; never treated as pivots.
+function pivotGeometry(rows,i){
+ const r=rows.slice(i-100,i);let adjacentHighTies=0,adjacentLowTies=0,strictHighs=0,strictLows=0,plateauHighs=0,plateauLows=0;
+ for(let j=1;j<r.length;j++){adjacentHighTies+=+(r[j].high===r[j-1].high);adjacentLowTies+=+(r[j].low===r[j-1].low);}
+ for(let j=2;j<r.length-2;j++){
+  const b=r[j],n=r.slice(j-2,j+3).filter((_,k)=>k!==2),hi=n.every(q=>b.high>q.high),lo=n.every(q=>b.low<q.low);
+  strictHighs+=+hi;strictLows+=+lo;
+  plateauHighs+=+(!hi&&n.every(q=>b.high>=q.high)&&n.some(q=>b.high===q.high));
+  plateauLows+=+(!lo&&n.every(q=>b.low<=q.low)&&n.some(q=>b.low===q.low));
+ }
+ return {adjacentHighTies,adjacentLowTies,strictHighs,strictLows,plateauHighs,plateauLows};
+}
 function stats(frames,mode){
  const rows=frames.filter(f=>f.models.length),get=f=>mode==='ORIGINAL'?f:f.alternative,pt=f=>mode==='ORIGINAL'?f.scoreFacts.points:f.scoreFacts.alternativePoints,room=f=>mode==='ORIGINAL'?f.roomR:f.alternativeRoomR;
  const aligned=rows.filter(f=>f.higherTs!==null),context=aligned.filter(f=>pt(f).context===20),structure=context.filter(f=>pt(f).structure>=9),life=structure.filter(f=>f.scoreFacts.lifeCurrent&&f.scoreFacts.lifeDirection===f.d&&['EARLY','DEVELOPING','MATURE','PULLBACK'].includes(f.life)),location=life.filter(f=>!get(f).gates.includes('SCORE:EXTENDED_OR_INVALID_LOCATION')),space=location.filter(f=>Number.isFinite(room(f))&&room(f)>=2),score=space.filter(f=>get(f).score>=80),passed=score.filter(f=>get(f).eligible);
@@ -470,10 +486,10 @@ function trace(f){
 }
 export function reachabilityLab(...args){
  if(args.length)throw Error('EXTERNAL_INPUT_FORBIDDEN');
- const bank=PATHS.flatMap(profile=>[1,-1].map(d=>({profile,d,name:profile.name+':'+d,x:engineeredPath(profile,d)})));
+ const bank=[false,true].flatMap(asymmetric=>PATHS.flatMap(profile=>[1,-1].map(d=>({profile,d,asymmetric,name:(asymmetric?'ASYMMETRIC:':'BASELINE:')+profile.name+':'+d,x:engineeredPath(profile,d,asymmetric)}))));
  const runs=[];let checks=0,filled=0,closed=0,ledgerChecks=0,eligible=0,causal=0;
- const prefixControls=new Map();
- for(const {profile,d,name,x} of bank){
+ const prefixControls=new Map(),accountControls=new Map();
+ for(const {profile,d,asymmetric,name,x} of bank){
   if(validate(x).status!=='SYNTHETIC_SCHEMA_ACCEPTED')throw Error('DATA_GATE_'+name);
   const cut=x.periods[15].length-80,full=derive(x),prefix=derive(x,cut),altered=perturb(x,cut);
   if(validate(altered).status!=='SYNTHETIC_SCHEMA_ACCEPTED')throw Error('PERTURBED_GATE');
@@ -483,15 +499,16 @@ export function reachabilityLab(...args){
   // The adverse path differs only after its intended test point. Verify exact
   // upstream OHLC and decision prefix; never assume it produced a signal.
   const prefixDigest=dig({bars:x.periods[15].slice(0,2014),frames:full.out.filter(f=>f.index<=2013)});
-  if(profile.name==='RETEST_WITH_HISTORICAL_HEADROOM')prefixControls.set(d,prefixDigest);
-  if(profile.name==='RETEST_POST_CONFIRMATION_ADVERSE_CONTROL'&&prefixControls.get(d)!==prefixDigest)throw Error('POST_CONFIRMATION_CONTROL_CHANGED_PAST');
-  const result={name,profile:profile.name,d,baseBars:x.periods[15].length,higherBars:x.periods[60].length,minuteBars:x.minutes.length,original:stats(full.out,'ORIGINAL'),candidate:stats(full.out,'CANDIDATE'),focusOriginal:stats(full.out.filter(f=>f.index>=1990&&f.index<=2020),'ORIGINAL'),focusCandidate:stats(full.out.filter(f=>f.index>=1990&&f.index<=2020),'CANDIDATE'),focus:full.out.filter(f=>f.index>=1990&&f.index<=2020).map(trace),eligibleFrames:full.out.filter(f=>f.eligible||f.alternative.eligible).map(trace),execution:{}};
+  if(profile.name==='RETEST_WITH_HISTORICAL_HEADROOM')prefixControls.set(asymmetric+':'+d,prefixDigest);
+  if(profile.name==='RETEST_POST_CONFIRMATION_ADVERSE_CONTROL'&&prefixControls.get(asymmetric+':'+d)!==prefixDigest)throw Error('POST_CONFIRMATION_CONTROL_CHANGED_PAST');
+  const result={name,profile:profile.name,d,asymmetric,pivotGeometry:pivotGeometry(x.periods[15],2013),baseBars:x.periods[15].length,higherBars:x.periods[60].length,minuteBars:x.minutes.length,original:stats(full.out,'ORIGINAL'),candidate:stats(full.out,'CANDIDATE'),focusOriginal:stats(full.out.filter(f=>f.index>=1990&&f.index<=2020),'ORIGINAL'),focusCandidate:stats(full.out.filter(f=>f.index>=1990&&f.index<=2020),'CANDIDATE'),focus:full.out.filter(f=>f.index>=1990&&f.index<=2020).map(trace),eligibleFrames:full.out.filter(f=>f.eligible||f.alternative.eligible).map(trace),execution:{}};
   for(const mode of ['ORIGINAL','CANDIDATE']){
    const r=runNaturalTape(x,select(full.out,mode),select(future.out,mode),altered.periods[15],cut);
    result.execution[mode]=r;filled+=r.filled;closed+=r.closed;
+   const key=asymmetric+':'+d+':'+mode,check=dig(r.results.map(q=>q.pairedCheckpoint));if(profile.name==='RETEST_WITH_HISTORICAL_HEADROOM')accountControls.set(key,check);if(profile.name==='RETEST_POST_CONFIRMATION_ADVERSE_CONTROL'&&accountControls.get(key)!==check)throw Error('POST_CONFIRMATION_ACCOUNT_PREFIX');
    for(const q of r.results){checks+=q.checks;ledgerChecks+=q.ledgerChecks;if(q.ledger.filter(x=>x.kind==='ENTRY').length!==q.filled||q.ledger.filter(x=>x.kind==='EXIT').length!==q.closed)throw Error('LEDGER_COUNT');}
   }
-  eligible+=result.original.passed+result.candidate.passed;runs.push(result);
+  if(!asymmetric&&(result.original.passed!==0||result.candidate.passed!==0||result.original.maximumScore!== (profile.kind==='SECOND'?28:49)))throw Error('FIRST_ROUND_REPRODUCTION');eligible+=result.original.passed+result.candidate.passed;runs.push(result);
  }
- return {version:'V5.5-stage6C4',fixtures:runs.length,causal,checks,eligible,filled,closed,ledgerChecks,positiveEndToEnd:closed>0,pairedAdversePrefixChecks:2,runs,realPreflight:realPreflight({authorized:true}),researchStatus:'NOT_VALIDATED',...F};
+ return {version:'V5.5-stage6C4',fixtures:runs.length,causal,checks,eligible,filled,closed,ledgerChecks,positiveEndToEnd:closed>0,pairedAdversePrefixChecks:4,runs,realPreflight:realPreflight({authorized:true}),researchStatus:'NOT_VALIDATED',...F};
 }
