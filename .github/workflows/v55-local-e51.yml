@@ -1,0 +1,31 @@
+name: V5.5 E5.1 offline coverage completion
+on:
+  push:
+    paths:
+      - .github/workflows/v55-local-e51.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Freeze previous files
+        run: git diff --exit-code c1ab42a66547fae825798277f938f29a5beb241b HEAD -- . ':!v55-local-e51.py' ':!test-v55-local-e51.py' ':!test-v55-local-e51-score.mjs' ':!V5.5-LIVE-SHADOW-E51.md' ':!.github/workflows/v55-local-e51.yml'
+      - name: Install pandas only
+        run: python -m pip install pandas==2.2.3
+      - name: E51 state and overnight tests
+        run: python -B test-v55-local-e51.py
+      - name: E51 directional end to end
+        run: node test-v55-local-e51-score.mjs
+      - name: Frozen E5 E4 E3 E D and daily regression
+        run: python -B test-v55-local-e5.py && node test-v55-local-e5-score.mjs && python -B test-v55-local-e4.py && python -B test-v55-local-e3.py && python -B test-v55-local-e.py && python -B test-v55-local-dataframe.py && node test-v51-daily.mjs && node test-v46-score.mjs && node test-v47-risk.mjs
