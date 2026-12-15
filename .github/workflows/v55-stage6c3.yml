@@ -1,4 +1,4 @@
-name: V5.5 stage 6C3 warmup resonance and score audit
+name: V5.5 stage 6C3 calendar phase coverage and score audit
 on:
   push:
     paths:

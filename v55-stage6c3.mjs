@@ -459,12 +459,12 @@ function select(frames,mode){
 }
 
 const TARGET_SHAPES=[[[0,1],[6,2],[12,3.8],[18,5.8],[23,3.0],[26,3.9],[29,2.85],[32,4.1],[33,4.1],[34,4.1],[40,5.6],[47,1.38]],[[0,1],[8,3.1],[14,5.8],[19,6.6],[24,3.1],[27,4.15],[30,3.0],[32,4.35],[33,4.35],[34,4.35],[41,6.2],[47,1.38]]];
-function targeted(seed,d,shape){
+function targeted(seed,d,shape,shift=0){
  const days=calendar(180),slots=days.flatMap(q=>q.sessions.flatMap(([a,b])=>Array.from({length:(b-a)/MIN},(_,i)=>({startTs:a+i*MIN,endTs:a+(i+1)*MIN,day:q.day}))));
  let state=seed>>>0,close=100,prev=100;const rnd=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;},cents=x=>Math.round(x*100)/100,minutes=[];
  const len=slots.length/15;
  for(let i=0;i<len;i++){
-  const phase=i%48,cycle=Math.floor(i/48);
+  const phase=(i+shift)%48,cycle=Math.floor((i+shift)/48);
   const shapeKnots=TARGET_SHAPES[shape];let j=0;while(j+1<shapeKnots.length-1&&phase>shapeKnots[j+1][0])j++;
   const [u,v]=shapeKnots[j],[k,z]=shapeKnots[j+1],offset=v+(z-v)*(phase-u)/(k-u);
   const target=cents(100+d*(cycle*.38+offset)),open=prev;
@@ -516,15 +516,16 @@ export function resonanceLab(...args){
  if(args.length)throw Error('EXTERNAL_INPUT_FORBIDDEN');
  const original=[['ORIGINAL_6B',FIXTURE],...PROFILES.flatMap((p,i)=>[1,-1].map(d=>['PROFILE_'+i+':'+d,alternate(p,d)])),...[55,1055,2055,3055].flatMap(seed=>[1,-1].map(d=>['ENGINEERING_'+seed+':'+d,engineering(seed,d)])),...SHAPES.flatMap((_,i)=>[1,-1].map(d=>['ENGINEERING_SHAPE_'+i+':'+d,engineering(6055+i,d,i)]))];
  const extra=TARGET_SHAPES.flatMap((_,i)=>[1,-1].map(d=>['WARM_TREND_'+i+':'+d,targeted(8055+i,d,i)]));
- const all=[],newRows=[],roomRows=[],runs=[];let causal=0,checks=0,filled=0,closed=0,ledgerChecks=0;
- for(const [name,x] of [...original,...extra]){
+ const shifted=TARGET_SHAPES.flatMap((_,i)=>[1,-1].flatMap(d=>[2,4,6].map(shift=>['PHASE_SHIFT_'+i+':'+d+':'+shift,targeted(8055+i,d,i,shift)])));
+ const all=[],newRows=[],shiftRows=[],roomRows=[],runs=[];let causal=0,checks=0,filled=0,closed=0,ledgerChecks=0;
+ for(const [name,x] of [...original,...extra,...shifted]){
   if(validate(x).status!=='SYNTHETIC_SCHEMA_ACCEPTED')throw Error('DATA_GATE_'+name);
   const n=x.periods[15].length,cut=n-80,full=derive(x),prefix=derive(x,cut),altered=perturb(x,cut);
   if(validate(altered).status!=='SYNTHETIC_SCHEMA_ACCEPTED')throw Error('PERTURBED_GATE');
   const future=derive(altered),pre=full.out.filter(f=>f.index<cut);
   if(dig(pre)!==dig(prefix.out)||dig(pre)!==dig(future.out.filter(f=>f.index<cut)))throw Error('PREFIX_GATE');causal++;
-  const candidates=full.out.filter(f=>f.models.length),old=!name.startsWith('WARM_TREND');
-  (old?all:newRows).push(...candidates);
+  const candidates=full.out.filter(f=>f.models.length),isShift=name.startsWith('PHASE_SHIFT'),old=!name.startsWith('WARM_TREND')&&!isShift;
+  (old?all:isShift?shiftRows:newRows).push(...candidates);
   if(old)for(const f of candidates.filter(f=>Number.isFinite(f.alternativeRoomR)&&f.alternativeRoomR>=2)){
    roomRows.push({fixture:name,index:f.index,models:f.models,score:f.alternative.score,points:f.scoreFacts.alternativePoints,gates:f.alternative.gates,roomR:f.alternativeRoomR,originalRoomR:f.roomR,meta:f.scoreFacts,diagnosticRiskNotAuthorized:f.scoreFacts.alternativeRiskDiagnostic,window:windowAudit(f,full.out)});
   }
@@ -540,5 +541,5 @@ export function resonanceLab(...args){
  const warm=all.filter(f=>f.scoreFacts.warm),aligned=all.filter(f=>f.higherTs!==null),room=all.filter(f=>Number.isFinite(f.alternativeRoomR)&&f.alternativeRoomR>=2),roomAligned=room.filter(f=>f.higherTs!==null);
  const currentLifeAllowed=f=>f.scoreFacts.lifeCurrent&&f.scoreFacts.lifeDirection===f.d&&['EARLY','DEVELOPING','MATURE','PULLBACK'].includes(f.life);
  const intersections={all:all.length,warm:warm.length,aligned:aligned.length,alignedResonance:aligned.filter(f=>f.scoreFacts.resonanceReason==='ALIGNED').length,alignedContext:aligned.filter(f=>f.scoreFacts.points.context===20).length,alignedContextStructure:aligned.filter(f=>f.scoreFacts.points.context===20&&f.scoreFacts.points.structure>=9).length,alignedContextStructureLife:aligned.filter(f=>f.scoreFacts.points.context===20&&f.scoreFacts.points.structure>=9&&currentLifeAllowed(f)).length,alignedRoom:roomAligned.length,alignedRoomContext:roomAligned.filter(f=>f.scoreFacts.points.context===20).length,alignedRoomContextStructureLife:roomAligned.filter(f=>f.scoreFacts.points.context===20&&f.scoreFacts.points.structure>=9&&currentLifeAllowed(f)).length};
- return {version:'V5.5-stage6C3',fixtures:runs.length,causal,checks,filled,closed,ledgerChecks,positiveEndToEnd:closed>0,intersections,groups:{all:group(all),warm:group(warm),aligned:group(aligned),room:group(room),roomAligned:group(roomAligned),additional:group(newRows)},roomRows,runs,realPreflight:realPreflight({authorization:true}),researchStatus:'NOT_VALIDATED',...F};
+ return {version:'V5.5-stage6C3',fixtures:runs.length,causal,checks,filled,closed,ledgerChecks,positiveEndToEnd:closed>0,intersections,groups:{all:group(all),warm:group(warm),aligned:group(aligned),room:group(room),roomAligned:group(roomAligned),additional:group(newRows),phaseShift:group(shiftRows)},roomRows,runs,realPreflight:realPreflight({authorization:true}),researchStatus:'NOT_VALIDATED',...F};
 }
