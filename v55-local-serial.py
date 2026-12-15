@@ -128,13 +128,15 @@ def _test(f):
         ("badOHLC",lambda z:z["frames"]["15"][0].update(high=0)),
         ("offTick",lambda z:z["frames"]["15"][0].update(high=z["frames"]["15"][0]["high"]+.001)),
         ("aggregateMismatch",lambda z:z["frames"]["15"][-2].update(high=z["frames"]["15"][-2]["high"]+.01)),
-        ("calendarMissing",lambda z:z["sessions"].pop(-2)),
+        ("calendarMissing",lambda z:z["sessions"].pop(next(i for i,(a,b) in enumerate(z["sessions"]) if a<=ns(z["frames"]["15"][-2]["datetime"])<b))),
         ("calendarOverlap",lambda z:z["sessions"].insert(1,z["sessions"][0])),
         ("unknownField",lambda z:z.update(api="real"))
     ]
     neg={}
     for name,mut in mutations:
-        z=deepcopy(f);mut(z);neg[name]=reject(z)
+        z=deepcopy(f);mut(z)
+        try: neg[name]=reject(z)
+        except AssertionError: raise Rejected("NEGATIVE_"+name)
     # Recess and shortened bucket semantics, independent of the signal fixture.
     t=START+9*60*MIN
     b=slots([[t,t+75*MIN],[t+90*MIN,t+150*MIN]],60)
@@ -151,6 +153,9 @@ if __name__=="__main__":
         require(len(raw)<=12*1024*1024,"INPUT_SIZE")
         f=json.loads(raw);out=_test(f)
         sys.stdout.write(json.dumps(out,allow_nan=False,separators=(",",":")))
-    except (Rejected,AssertionError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
-        sys.stdout.write('{"status":"BLOCKED","reason":"SYNTHETIC_ADAPTER_REJECTED"}')
+    except (Rejected,AssertionError,ValueError,TypeError,KeyError,AttributeError,OverflowError) as e:
+        # Emit only static implementation reason codes, never payloads.
+        import re
+        reason=str(e) if isinstance(e,Rejected) and re.fullmatch(r"[A-Z_]+|NEGATIVE_[A-Za-z]+",str(e)) else "SYNTHETIC_ADAPTER_REJECTED"
+        sys.stdout.write(json.dumps({"status":"BLOCKED","reason":reason}))
         sys.exit(2)

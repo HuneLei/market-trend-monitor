@@ -251,7 +251,7 @@ export function localAdapterLab(...args){
  for(const profile of PATHS)for(const d of [1,-1]){
   const x=engineeredPath(profile,d,true),raw=sdkFixture(x,2013);
   const p=spawnSync('python',['-B','v55-local-serial.py'],{input:JSON.stringify(raw),encoding:'utf8',maxBuffer:8*1024*1024,timeout:60000});
-  if(p.status!==0||p.error)throw Error('SYNTHETIC_IPC_FAILED');
+  if(p.status!==0||p.error){let reason='UNKNOWN';try{const v=JSON.parse(p.stdout);if(typeof v.reason==='string'&&/^(?:[A-Z_]+|NEGATIVE_[A-Za-z]+)$/.test(v.reason))reason=v.reason;}catch{}throw Error('SYNTHETIC_IPC_FAILED:'+reason);}
   const n=JSON.parse(p.stdout),expected={};
   for(const period of [15,60]){
    const native=x.periods[period].filter(b=>b.startTs<=raw.asOf).slice(-1024);

@@ -1,4 +1,4 @@
-name: V5.5 Live Shadow BC synthetic local serial adapter
+name: V5.5 Live Shadow BC observed session rejection and safe diagnostic
 on:
   push:
     paths:
