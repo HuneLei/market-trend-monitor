@@ -1,0 +1,91 @@
+name: V5.5 Live Shadow A offline feasibility and safety
+on:
+  push:
+    paths:
+      - .github/workflows/v55-live-shadow.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v55-live-shadow
+  cancel-in-progress: false
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Freeze every existing file
+        run: git diff --exit-code f311df635510036aadd4be930d5ca9d7ab9bcfe5 HEAD -- . ':!v55-live-shadow.mjs' ':!test-v55-live-shadow.mjs' ':!V5.5-LIVE-SHADOW.md' ':!.github/workflows/v55-live-shadow.yml'
+      - name: Frozen scoring risk replay and daily regression
+        run: node test-v45-resonance.mjs && node test-v46-score.mjs && node test-v47-risk.mjs && node test-v48-replay.mjs && node test-v49-stability.mjs && node test-v51-shadow.mjs && node test-v51-wide.mjs && node test-v51-report.mjs && node test-v51-daily.mjs && node test-v52-cf-history-candidate.mjs && node test-v52-time-semantics-candidate.mjs && node test-v52-offline.mjs
+      - name: Verify exact historical public report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/v55-stage1"
+          mkdir -p "$d"
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16736207050/zip" -o "$d/report.zip"
+          printf '%s  %s\n' 'e0da27c948f52ab909abe9e9565d3168904ce3c0d97633fff9c6cb1c3cc4edad' "$d/report.zip" | sha256sum --check
+          python - "$d" <<'PY'
+          import pathlib,sys,zipfile
+          d=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(d/'report.zip') as z:
+              assert z.namelist().count('report.json')==1
+              assert z.getinfo('report.json').file_size<=2097152
+              (d/'report.json').write_bytes(z.read('report.json'))
+          PY
+      - name: V5.5 synthetic schema and reference laboratory
+        run: node test-v55-stage1.mjs "$RUNNER_TEMP/v55-stage1/report.json"
+      - name: Original pattern regression and new entry matrix
+        run: node test-v43-patterns.mjs && node test-v55-entry.mjs
+      - name: V5.5 joint entry stop and fixed R matrix
+        run: node test-v55-stop.mjs
+      - name: V5.5 exit models accounting and causality
+        run: node test-v55-exit.mjs
+      - name: V5.5 account portfolio fees and stress tests
+        run: node test-v55-account.mjs
+      - name: Verify frozen historical summary archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/v55-stage6"
+          mkdir -p "$d"
+          while read -r id name sha; do
+            curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$d/$name.zip"
+            printf '%s  %s\n' "$sha" "$d/$name.zip" | sha256sum --check
+            python - "$d" "$name" <<'PY'
+          import pathlib,sys,zipfile
+          d=pathlib.Path(sys.argv[1]); name=sys.argv[2]
+          with zipfile.ZipFile(d/(name+'.zip')) as z:
+              assert z.namelist().count('summary.json')==1
+              assert z.getinfo('summary.json').file_size<=2097152
+              (d/(name+'.json')).write_bytes(z.read('summary.json'))
+          PY
+          done <<'EOF'
+          16619105009 V4.8 e82feb6b17ea7880a44f8f5e61a12d51007df2544e0a7500afee3fa265b5ae99
+          16619081885 V4.9 f91452385889870600a1535670031d07f945f4c8f87fdf0f3eb6c28d04bf9f57
+          16726986234 fresh fc2ffd9eeae31d1a6a27b9c249720056a81e5fe9b2b37101b6a50e36fa0d1b3f
+          EOF
+          node v55-stage6-history.mjs "$d"
+      - name: V5.5 unified synthetic matrix and causal split
+        run: node test-v55-stage6.mjs "$RUNNER_TEMP/v55-stage6/synthetic-matrix.json"
+      - name: V5.5 stage6B offline adapter and statistical inference checks
+        run: node test-v55-stage6b.mjs
+      - name: Frozen route and independent shadow projection
+        run: node test-v52-chatgpt-bridge.mjs && node test-v55-live-shadow.mjs "$RUNNER_TEMP/v55-stage1/report.json"
+      - name: Cleanup
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/v55-stage1" "$RUNNER_TEMP/v55-stage6"
