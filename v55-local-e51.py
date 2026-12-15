@@ -139,8 +139,9 @@ class Session:
 
 class FixtureLab:
     """Test-only clock/frames, no provider construction or real data."""
-    def __init__(self,kind="day",packets=None):
+    def __init__(self,kind="day",packets=None,night_index=269):
         require(kind in ("day","night","direction"),"FIXTURE_SCOPE")
+        require(type(night_index) is int and night_index in (268,269),"FIXTURE_DAY_SCOPE")
         self.kind=kind
         self.bound=False
         self.closed=False
@@ -167,7 +168,7 @@ class FixtureLab:
                     t=start+i*86400000
                     sessions.extend([[t,t+240*MIN],[t+255*MIN,t+375*MIN]])
                 self.expected={p:bc.slots(sessions,p) for p in P}
-                self.day=start+269*86400000
+                self.day=start+night_index*86400000
                 self.full={}
                 for p in P:
                     ts=list(self.expected[p])
@@ -196,7 +197,7 @@ class FixtureLab:
                 f["datetime"]=f["datetime"].map(lambda v:bc.ns(v)*1000000)
                 self.frames[p]=f
         else:
-            require(clock<=self.day+374*MIN,"CLOCK_SCOPE")
+            require(clock<=self.day+(380 if self.kind=="night" else 239)*MIN,"CLOCK_SCOPE")
             for p in periods:self.frames[p]=self.window(p,clock)
         self.clock=clock
         self.events+=1

@@ -23,7 +23,7 @@ jobs:
         run: git diff --exit-code c1ab42a66547fae825798277f938f29a5beb241b HEAD -- . ':!v55-local-e51.py' ':!test-v55-local-e51.py' ':!test-v55-local-e51-score.mjs' ':!V5.5-LIVE-SHADOW-E51.md' ':!.github/workflows/v55-local-e51.yml'
       - name: Install pandas only
         run: python -m pip install pandas==2.2.3
-      - name: E51 state and overnight tests
+      - name: E51 state overnight final close and next session tests
         run: python -B test-v55-local-e51.py
       - name: E51 directional end to end
         run: node test-v55-local-e51-score.mjs
