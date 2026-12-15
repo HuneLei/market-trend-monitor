@@ -23,7 +23,7 @@ jobs:
         run: git diff --exit-code 3db6adc2db03367a01ccfccf5b968d23d6712544 HEAD -- . ':!v55-local-e5.py' ':!test-v55-local-e5.py' ':!test-v55-local-e5-score.mjs' ':!V5.5-LIVE-SHADOW-E5.md' ':!.github/workflows/v55-local-e5.yml'
       - name: Install pandas only
         run: python -m pip install pandas==2.2.3
-      - name: E5 state tests
+      - name: E5 state tests (explicit closed versus unconfirmed minute)
         run: python -B test-v55-local-e5.py
       - name: E5 frozen scoring bridge and BC regression
         run: node test-v55-local-e5-score.mjs

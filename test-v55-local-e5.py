@@ -16,8 +16,23 @@ assert s.advance(s.lab.day+77*M,(15,))=="NEW_15M"
 s=baseline()
 assert s.advance(s.lab.day+77*M,(1,))=="DATA_PENDING"
 # Newly closed minute (not present at baseline) is immutable even during pending.
-f=s.lab.frames[1];f.loc[f.index[-3],"close"]=100.01
-assert s.observe()=="CLOSED_REVISION"
+f=s.lab.frames[1]
+# Select by independently verified close evidence, not positional guess.
+target=s.lab.day+74*M
+assert s.lab.expected[1][target]+90000<=s.lab.clock
+assert target in s.ledger[1]
+idx=f.index[f.datetime==target*1000000]
+assert len(idx)==1
+f.loc[idx,"close"]=100.01
+got=s.observe()
+assert got=="CLOSED_REVISION",got
+# A still-unconfirmed minute may change without being treated as a closed revision.
+s=baseline()
+assert s.advance(s.lab.day+77*M,(1,))=="DATA_PENDING"
+target=s.lab.day+75*M
+assert s.lab.expected[1][target]+90000>s.lab.clock and target not in s.ledger[1]
+f=s.lab.frames[1];f.loc[f.datetime==target*1000000,"close"]=100.01
+assert s.observe()=="DATA_PENDING"
 s=baseline()
 assert s.advance(s.lab.day+77*M,(1,))=="DATA_PENDING"
 assert s.advance(s.lab.day+80*M,(1,))=="PENDING_TIMEOUT"
