@@ -7,7 +7,11 @@ permissions:
   contents: read
 jobs:
   offline:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -16,9 +20,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Preserve exact checkout bytes
+        shell: bash
+        run: git config core.autocrlf false && git reset --hard HEAD
       - name: Preserve existing files
-        run: git diff --exit-code 86bda011498ad553737c665c278de0320592db69 HEAD -- . ':!v55-f3b-*.mjs' ':!test-v55-f3b.mjs' ':!V5.5-LIVE-SHADOW-F3B.md' ':!.github/workflows/v55-f3b.yml'
+        shell: bash
+        run: git diff --exit-code 1946c5e79eebdb4c697d273cf14f103831d3ecbd HEAD -- . ':!v55-f3b-parent.mjs' ':!v55-f3b-loader.mjs' ':!v55-f3b-worker.mjs' ':!test-v55-f3b.mjs' ':!v55-f3b-integrity.mjs' ':!v55-f3b-manifest.json' ':!test-v55-f3b-hardening.mjs' ':!V5.5-LIVE-SHADOW-F3B-HARDENING.md' ':!.github/workflows/v55-f3b.yml'
       - name: Candidate isolation and consistency
         run: node test-v55-f3b.mjs
+      - name: Integrity and fixed error outputs
+        run: node test-v55-f3b-hardening.mjs
       - name: F3A regression
         run: node test-v55-f3a.mjs

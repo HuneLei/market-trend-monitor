@@ -5,8 +5,8 @@ import {request,output,LOCK,check} from './v55-f3b-policy.mjs';
 // Network global is denied before processing any request.
 globalThis.fetch=()=>{throw Error('NETWORK_DENIED');};
 Object.defineProperty(globalThis,'fetch',{writable:false,configurable:false});
-let raw='';for await(const b of process.stdin){raw+=b;check(raw.length<=128);}
 try{
+ let raw='';for await(const b of process.stdin){raw+=b;check(Buffer.byteLength(raw)<=128);}
  const {profile}=request(JSON.parse(raw)),{rows,evidence,code}=consume(syntheticToken(profile)),periods={};
  for(const p of [15,60]){
   const trace=causalSeries(rows[p],p,code,.01),a=inspectCausality(rows[p],p,code,.01);

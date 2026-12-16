@@ -25,6 +25,6 @@ for(const raw of ['{}','{"profile":"EG2701"}','{"profile":"BULL","rows":[]}','nu
 assert.equal(realEntry().reason,'REAL_ENTRY_NOT_IMPLEMENTED');
 // Use the same production loader; explicit probe entry is permitted only as a
 // test main module, never as a worker dependency. No source rewriting.
-const r=spawnSync(process.execPath,['--import',path('v55-f3b-loader.mjs'),path('v55-f3b-probe.mjs')],{encoding:'utf8',timeout:10000});
+const r=spawnSync(process.execPath,['--import',new URL('./v55-f3b-loader.mjs',import.meta.url).href,path('v55-f3b-probe.mjs')],{encoding:'utf8',timeout:10000});
 assert.equal(r.status,0,r.stderr);assert.deepEqual(JSON.parse(r.stdout),{denied:5,net:true});assert.equal(existsSync('F3B_FORBIDDEN_MARKER'),false);
 console.log(JSON.stringify({status:'F3B_CANDIDATE_PASS',profiles:3,comparisons,negative,deniedCalls:5,deniedNetworkModule:1,realShadowEnabled:false}));
