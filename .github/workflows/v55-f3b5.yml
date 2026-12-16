@@ -1,0 +1,24 @@
+name: V5.5 F3-B5 offline admission
+on:
+  push:
+    paths:
+      - .github/workflows/v55-f3b5.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Preserve existing files
+        run: git diff --exit-code bb37211f65c60511742910e8fd5e3ef89385141e HEAD -- . ':!v55-f3b5-*.mjs' ':!test-v55-f3b5.mjs' ':!V5.5-LIVE-SHADOW-F3B5.md' ':!.github/workflows/v55-f3b5.yml'
+      - name: Offline admission and causal checks
+        run: node test-v55-f3b5.mjs
+      - name: Original F3A regression
+        run: node test-v55-f3a.mjs
