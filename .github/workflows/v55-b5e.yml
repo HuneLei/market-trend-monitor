@@ -1,0 +1,26 @@
+name: V5.5 B5 end-to-end synthetic
+on:
+  push:
+    paths:
+      - .github/workflows/v55-b5e.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Preserve existing files
+        run: git diff --exit-code 64322129ac816eec8367d6c0c4646a58e002736c HEAD -- . ':!v55-b5e-*' ':!test-v55-b5e.mjs' ':!V5.5-LIVE-SHADOW-B5E.md' ':!.github/workflows/v55-b5e.yml'
+      - name: End-to-end synthetic checks
+        run: node test-v55-b5e.mjs
+      - name: B5 original regression
+        run: node test-v55-f3b5.mjs
+      - name: Original causal regression
+        run: node test-v55-f3a.mjs
