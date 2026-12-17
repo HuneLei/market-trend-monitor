@@ -9,6 +9,7 @@ import {journal,genesis} from './v55-b5r-journal.mjs';
 import {mapTrace,validateDerived,report} from './v55-b5r-output.mjs';
 import {hash,age,ns,visible,LOCK,realEntry} from './v55-b5r-contract.mjs';
 import {compile} from './v55-b5r-calendar.mjs';
+import {recordSynthetic} from './v55-b5r-session.mjs';
 const f=fixture(),prep=x=>prepareSynthetic(x,f.pin,f.calendar),base=prep(f.baseline),next=prep(f.next),a=metadata(base,null),b=metadata(next,a);
 const tmp=mkdtempSync(join(tmpdir(),'b5r-')),key=randomBytes(32);let negative=0;
 const deny=fn=>{assert.throws(fn);negative++};
@@ -31,9 +32,16 @@ try{
  deny(()=>age(10001,0));age(10000,0);age(0,0);deny(()=>visible(100000,100000,100000,189999));assert.equal(visible(100000,100000,100000,190000),190000);assert.equal(visible(100000,100000,200000,200000),200000);deny(()=>visible(100000,100000,200000,199999));
  deny(()=>ns('946684800000000001'));
  const c=structuredClone(f.calendar);c.days[1].state='NO_NIGHT';deny(()=>compile(c,hash(c)));deny(()=>compile(f.calendar,'c'.repeat(64)));
+ // A new batch containing the same closed 15M bar is NOT a new research cutoff.
+ const p4=join(tmp,'cutoff'),q=journal(p4,key);let h=recordSynthetic(q,genesis,f.baseline,f.pin,f.calendar);assert.equal(h.report,null);
+ h=recordSynthetic(q,h.head,f.next,f.pin,f.calendar);assert.equal(h.sealed,false);assert.equal(h.report.status,'B5R_PREPARATION_PASS');assert.equal(q.read(h.head).state.lastAdmitted,stats[15].trace.ts);q.close();
+ const q2=journal(p4,key),again=structuredClone(f.next);again.batch=3;again.before=3;again.after=3;again.observed+=1000;again.quote+=1000;
+ for(const p of [1,15,60]){for(const row of again.frames[p])row.batch=3;again.witness[p].batch=3;again.secondary[p].batch=3;again.secondary[p].observedAt=again.observed}
+ h=recordSynthetic(q2,h.head,again,f.pin,f.calendar);assert.equal(h.sealed,true);assert.equal(h.report,null);negative++;
+ deny(()=>recordSynthetic(q2,h.head,again,f.pin,f.calendar));q2.close();
  const sample={state:'STRONG_BULL',direction:1,events:[{type:'H2',status:'CONFIRMED',level:123},{type:'BEAR_WEDGE',status:'CANDIDATE'}]};
  assert.deepEqual(mapTrace(sample),{marketEnvironment:'STRONG_BULL',direction:'UP',patterns:[{type:'H2',status:'CONFIRMED'},{type:'BEAR_WEDGE',status:'CANDIDATE'}],researchScore:null,riskPassed:null});
  deny(()=>mapTrace({...sample,events:[{type:'UNKNOWN',status:'CANDIDATE'}]}));deny(()=>validateDerived({...mapTrace(sample),researchScore:80}));deny(()=>validateDerived({...mapTrace(sample),price:123}));
  assert.equal(realEntry().reason,'REAL_ENTRY_NOT_IMPLEMENTED');
- console.log(JSON.stringify({status:'B5R_OFFLINE_PASS',negative,prospectiveCutoffs:1,originalGates:2,causalAudits:2,mapped:2,persistentCheckpoint:true,realShadowEnabled:false}));
+ console.log(JSON.stringify({status:'B5R_OFFLINE_PASS',negative,prospectiveCutoffs:1,originalGates:2,causalAudits:2,mapped:2,persistentCheckpoint:true,duplicateCutoffSealed:true,realShadowEnabled:false}));
 }finally{key.fill(0);rmSync(tmp,{recursive:true,force:true})}

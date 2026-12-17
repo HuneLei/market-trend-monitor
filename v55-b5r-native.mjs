@@ -30,7 +30,7 @@ export function metadata(s,prior){
  return {id:b.id,startTs:b.startTs,ts:b.ts,digest,knownAt:prev?.knownAt??s.observed,baseline:prev?.baseline??!prior,immutable:i<a.length-1}});
  if(prior)need(overlap>0&&a.at(-1).id>=old.at(-1).id,'ROLLBACK');
  }
- return {binding:s.binding,batch:s.batch,version:s.version,observed:s.observed,quote:s.quote,rows}
+ return {binding:s.binding,batch:s.batch,version:s.version,observed:s.observed,quote:s.quote,rows,lastAdmitted:prior?.lastAdmitted??null}
 }
 function aggregate(rows,minute){const map=new Map(minute.map(b=>[b.startTs,b]));let matched=0;
  for(const b of rows){if(b.startTs<minute[0].startTs)continue;const a=[];for(let t=b.startTs;t<b.ts;t+=M){const m=map.get(t);need(m&&m.ts===t+M,'AGGREGATE_INCOMPLETE');a.push(m)}
@@ -51,7 +51,7 @@ export function cutoff(s,state){
  closed[p]=due.map((b,i)=>{need(m[i+1].id===b.id+1,'SUCCESSOR');return {...b,visibleAt:visible(b.ts,a[i+1].startTs,m[i+1].knownAt,s.observed)}});
  need(closed[p].length>=(p===1?LIMIT.minute:LIMIT.dual),'WARMUP');
  }
- const base=closed[15].at(-1),ix=closed[15].length;need(!state.rows[15][ix].baseline,'BASELINE_ONLY');
+ const base=closed[15].at(-1),ix=closed[15].length;need(!state.rows[15][ix].baseline,'BASELINE_ONLY');need(state.lastAdmitted===null||base.ts>state.lastAdmitted,'DUPLICATE_CUTOFF');
  // Do not retrospectively align a high period whose actual capture is later.
  need(closed[60].at(-1).ts<=base.ts&&alignClosed(base,closed[60],LIMIT.alignment),'ALIGNMENT');
  exact(s.witness,['1','15','60']);exact(s.secondary,['1','15','60']);const stats={};

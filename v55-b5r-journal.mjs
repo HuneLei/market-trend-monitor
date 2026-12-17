@@ -16,5 +16,5 @@ export function journal(path,key){
  need(head===expected,'ROLLBACK');return {head,seq,state,sealed}
  }
  function append(old,kind,state){need(!old.sealed,'SEALED');const body={seq:old.seq+1,prev:old.head,kind,state};const tag=mac(secret,body),line=JSON.stringify({...body,tag})+'\n';let size=0;try{size=statSync(path).size}catch(e){if(e.code!=='ENOENT')throw e}need(size+Buffer.byteLength(line)<=MAX,'SIZE');const fd=openSync(path,'a',0o600);try{writeFileSync(fd,line);fsyncSync(fd)}finally{closeSync(fd)}return {head:tag,seq:body.seq,state,sealed:kind==='SEAL'}}
- return Object.freeze({read:expected=>locked(()=>read(expected)),transition(expected,fn){return locked(()=>{const old=read(expected);need(!old.sealed,'SEALED');try{return append(old,'OBSERVE',fn(old.state))}catch(e){return append(old,'SEAL',null)}})},seal:expected=>locked(()=>append(read(expected),'SEAL',null)),close:()=>secret.fill(0)})
+ return Object.freeze({read:expected=>locked(()=>read(expected)),transition(expected,fn){return locked(()=>{const old=read(expected);need(!old.sealed,'SEALED');let state;try{state=fn(old.state)}catch{return append(old,'SEAL',null)}return append(old,'OBSERVE',state)})},seal:expected=>locked(()=>append(read(expected),'SEAL',null)),close:()=>secret.fill(0)})
 }

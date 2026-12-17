@@ -18,5 +18,5 @@ jobs:
           node-version: '22'
       - name: Preserve frozen and existing files
         run: git diff --exit-code a3415ffc007cd73b9f52a6b0a18c2bba76870a14 HEAD -- . ':!v55-b5r-*.mjs' ':!test-v55-b5r.mjs' ':!V5.5-LIVE-SHADOW-B5R-PREPARATION.md' ':!.github/workflows/v55-b5r.yml'
-      - name: Prospective admission and durable checkpoint candidate
+      - name: Prospective admission, durable checkpoint and duplicate-cutoff seal
         run: node test-v55-b5r.mjs
