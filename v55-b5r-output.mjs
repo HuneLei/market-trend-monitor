@@ -1,0 +1,8 @@
+import {need,exact,LOCK} from './v55-b5r-contract.mjs';
+const states=new Set(['STRONG_BULL','BULL_CHANNEL','BULL_PULLBACK','RANGE','TRANSITION','BEAR_PULLBACK','BEAR_CHANNEL','STRONG_BEAR']);
+const patterns=new Set(['H1','H2','L1','L2',...['BULL','BEAR'].flatMap(d=>['BREAKOUT','FAILED_BREAKOUT','RETEST','WEDGE'].map(p=>d+'_'+p))]);
+const statuses=new Set(['CANDIDATE','CONFIRMED','INVALIDATED']);
+// Internal synthetic mapping. No real export; preserve names and confirmation status.
+export function mapTrace(t){need(states.has(t.state)&&[-1,0,1].includes(t.direction)&&Array.isArray(t.events)&&t.events.length<=32,'ENUM');const p=t.events.map(e=>{need(patterns.has(e.type)&&statuses.has(e.status),'EVENT');return {type:e.type,status:e.status}});return validateDerived({marketEnvironment:t.state,direction:['DOWN','NEUTRAL','UP'][t.direction+1],patterns:p,researchScore:null,riskPassed:null})}
+export function validateDerived(x){exact(x,['marketEnvironment','direction','patterns','researchScore','riskPassed']);need(states.has(x.marketEnvironment)&&['UP','DOWN','NEUTRAL'].includes(x.direction)&&Array.isArray(x.patterns)&&x.patterns.length<=32&&x.researchScore===null&&x.riskPassed===null,'DERIVED');return {marketEnvironment:x.marketEnvironment,direction:x.direction,patterns:x.patterns.map(e=>{exact(e,['type','status']);need(patterns.has(e.type)&&statuses.has(e.status),'EVENT');return {type:e.type,status:e.status}}),researchScore:null,riskPassed:null}}
+export function report(x){exact(x,['status','cutoffs','gates','mapped',...Object.keys(LOCK)]);need(x.status==='B5R_PREPARATION_PASS'&&x.cutoffs===1&&x.gates===2&&x.mapped===2,'REPORT');for(const [k,v] of Object.entries(LOCK))need(x[k]===v,'LOCK');return {status:x.status,cutoffs:1,gates:2,mapped:2,...LOCK}}
