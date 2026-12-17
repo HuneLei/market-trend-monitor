@@ -33,8 +33,8 @@ try{
  deny(()=>ns('946684800000000001'));
  const c=structuredClone(f.calendar);c.days[1].state='NO_NIGHT';deny(()=>compile(c,hash(c)));deny(()=>compile(f.calendar,'c'.repeat(64)));
  // A new batch containing the same closed 15M bar is NOT a new research cutoff.
- const p4=join(tmp,'cutoff'),q=journal(p4,key);let h=recordSynthetic(q,genesis,f.baseline,f.pin,f.calendar);assert.equal(h.report,null);
- h=recordSynthetic(q,h.head,f.next,f.pin,f.calendar);assert.equal(h.sealed,false);assert.equal(h.report.status,'B5R_PREPARATION_PASS');assert.equal(q.read(h.head).state.lastAdmitted,stats[15].trace.ts);q.close();
+ const p4=join(tmp,'cutoff'),cutJournal=journal(p4,key);let h=recordSynthetic(cutJournal,genesis,f.baseline,f.pin,f.calendar);assert.equal(h.report,null);
+ h=recordSynthetic(cutJournal,h.head,f.next,f.pin,f.calendar);assert.equal(h.sealed,false);assert.equal(h.report.status,'B5R_PREPARATION_PASS');assert.equal(cutJournal.read(h.head).state.lastAdmitted,stats[15].trace.ts);cutJournal.close();
  const q2=journal(p4,key),again=structuredClone(f.next);again.batch=3;again.before=3;again.after=3;again.observed+=1000;again.quote+=1000;
  for(const p of [1,15,60]){for(const row of again.frames[p])row.batch=3;again.witness[p].batch=3;again.secondary[p].batch=3;again.secondary[p].observedAt=again.observed}
  h=recordSynthetic(q2,h.head,again,f.pin,f.calendar);assert.equal(h.sealed,true);assert.equal(h.report,null);negative++;
